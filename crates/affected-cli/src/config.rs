@@ -8,6 +8,11 @@
 //!     "prompts": { "from": "packages/prompts/tsconfig.json", "inputs": ["packages/prompts/**/*.md"] }
 //!   },
 //!   "globals": ["pnpm-lock.yaml"],
+//!   "links": [
+//!     { "from": "src/generated/proto/<name>.ts", "to": "proto/<name|snake>.proto" },
+//!     { "import": "@acme/data-client{,/**}", "to": "data:proto/**" }
+//!   ],
+//!   "repos": { "data": "../data" },
 //!   "base": "auto",
 //!   "strict": true,
 //!   "types": true
@@ -16,6 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
+use affected_core::{Link, Repo};
 use serde::Deserialize;
 
 /// The file `affected` reads from the working directory when `--config` is not given.
@@ -26,6 +32,10 @@ pub struct Config {
     /// In declaration order.
     pub entries: Vec<(String, EntryConfig)>,
     pub globals: Vec<String>,
+    /// Dependencies no import shows.
+    pub links: Vec<Link>,
+    /// Other checkouts, for `<name>:` link targets; in declaration order.
+    pub repos: Vec<Repo>,
     pub base: Option<String>,
     pub strict: Option<bool>,
     pub types: Option<bool>,
@@ -46,6 +56,10 @@ struct RawConfig {
     entries: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     globals: Vec<String>,
+    #[serde(default)]
+    links: Vec<RawLink>,
+    #[serde(default)]
+    repos: serde_json::Map<String, serde_json::Value>,
     base: Option<String>,
     strict: Option<bool>,
     types: Option<bool>,
@@ -76,6 +90,31 @@ struct RawDetailed {
     inputs: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLink {
+    from: Option<String>,
+    import: Option<String>,
+    #[serde(rename = "match")]
+    pattern: Option<String>,
+    to: RawPaths,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawRepo {
+    Path(String),
+    Detailed(RawCheckout),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCheckout {
+    path: String,
+    base: Option<String>,
+    changed: Option<Vec<String>>,
+}
+
 impl From<RawPaths> for Vec<String> {
     fn from(paths: RawPaths) -> Self {
         match paths {
@@ -90,8 +129,8 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Invalid JSON, unknown keys, or an entry that is not a path, a list of paths, or
-    /// `{ "from", "inputs" }`.
+    /// Invalid JSON, unknown keys, an entry that is not a path, a list of paths, or
+    /// `{ "from", "inputs" }`, or a link or repo of the wrong shape.
     pub fn parse(text: &str) -> Result<Self, String> {
         let raw: RawConfig = serde_json::from_str(text).map_err(|error| error.to_string())?;
         let entries = raw
@@ -110,7 +149,32 @@ impl Config {
                 Ok((name, entry))
             })
             .collect::<Result<_, String>>()?;
-        Ok(Self { entries, globals: raw.globals, base: raw.base, strict: raw.strict, types: raw.types })
+        let links = raw
+            .links
+            .into_iter()
+            .enumerate()
+            .map(|(index, link)| {
+                Link::from_parts(link.from, link.import, link.pattern, link.to.into())
+                    .map_err(|message| format!("links[{index}]: {message}"))
+            })
+            .collect::<Result<_, String>>()?;
+        let repos = raw
+            .repos
+            .into_iter()
+            .map(|(name, value)| match serde_json::from_value(value) {
+                Ok(RawRepo::Path(path)) => Ok(Repo::new(name, path)),
+                Ok(RawRepo::Detailed(RawCheckout { path, base, changed })) => {
+                    let mut repo = Repo::new(name, path);
+                    repo.base = base;
+                    repo.changed = changed.map(|changed| changed.into_iter().map(PathBuf::from).collect());
+                    Ok(repo)
+                }
+                Err(_) => {
+                    Err(format!("repos.{name}: expected a path or {{ \"path\": …, \"base\": …, \"changed\": […] }}"))
+                }
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Self { entries, globals: raw.globals, links, repos, base: raw.base, strict: raw.strict, types: raw.types })
     }
 
     /// Reads `explicit`, or `affected.config.json` in `cwd` when it exists.
@@ -136,6 +200,8 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    use affected_core::{Link, LinkFrom, Repo};
+
     use super::{Config, EntryConfig};
 
     fn entry(paths: &[&str], inputs: &[&str]) -> EntryConfig {
@@ -170,6 +236,39 @@ mod tests {
         assert_eq!(config.entries[3].1, entry(&["a.ts"], &[]));
         assert_eq!(config.globals, ["pnpm-lock.yaml"]);
         assert_eq!((config.base.as_deref(), config.strict, config.types), (Some("auto"), Some(true), Some(false)));
+    }
+
+    #[test]
+    fn links_and_repos_take_every_shape() {
+        let config = Config::parse(
+            r##"{
+              "links": [
+                { "from": "src/generated/<name>.ts", "to": "proto/<name|snake>.proto" },
+                { "import": "#avro/*", "to": ["schemas/avro/**", "data:schemas/**"] },
+                { "from": "emails/**/*.ejs", "match": "include\\('([^']+)'\\)", "to": "./$1.ejs" }
+              ],
+              "repos": { "data": "../data", "auth": { "path": "../auth", "base": "origin/main", "changed": ["a"] } }
+            }"##,
+        )
+        .unwrap();
+        let content = LinkFrom::Content { files: "emails/**/*.ejs".into(), pattern: r"include\('([^']+)'\)".into() };
+        assert_eq!(
+            config.links,
+            [
+                Link::new(LinkFrom::Files("src/generated/<name>.ts".into()), ["proto/<name|snake>.proto"]),
+                Link::new(LinkFrom::Import("#avro/*".into()), ["schemas/avro/**", "data:schemas/**"]),
+                Link::new(content, ["./$1.ejs"]),
+            ]
+        );
+        let mut auth = Repo::new("auth", "../auth");
+        auth.base = Some("origin/main".into());
+        auth.changed = Some(vec!["a".into()]);
+        assert_eq!(config.repos, [Repo::new("data", "../data"), auth]);
+
+        assert!(Config::parse(r#"{ "links": [{ "to": "a" }] }"#).unwrap_err().starts_with("links[0]: pass either"));
+        assert!(Config::parse(r#"{ "links": [{ "from": "a", "import": "b", "to": "a" }] }"#).is_err());
+        assert!(Config::parse(r#"{ "links": [{ "from": "a", "too": "a" }] }"#).is_err());
+        assert!(Config::parse(r#"{ "repos": { "data": 1 } }"#).unwrap_err().starts_with("repos.data: expected"));
     }
 
     #[test]

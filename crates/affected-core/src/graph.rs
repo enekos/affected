@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::imports::{self, Kind, Specifier};
+use crate::links::{Links, Target};
 use crate::manifest::{self, Manifests};
 use crate::source::Source;
 use crate::tsconfig;
@@ -53,6 +54,8 @@ pub(crate) struct Graph {
     pub(crate) unknown: Vec<(PathBuf, String)>,
     /// Target node of each trace edge chosen by the breadth-first walk.
     pub(crate) traced: FxHashSet<PathBuf>,
+    /// Likewise for each link.
+    pub(crate) linked: FxHashSet<PathBuf>,
 }
 
 impl Graph {
@@ -161,6 +164,8 @@ type EdgeKey = (Arc<Context>, PathBuf);
 #[derive(Default)]
 struct Dependencies {
     files: Vec<PathBuf>,
+    /// Dependencies a link declares.
+    linked: Vec<PathBuf>,
     unknown: Vec<String>,
 }
 
@@ -172,6 +177,17 @@ struct FileConfig {
 }
 
 type ResolverCache<S> = FxHashMap<(Context, Mode), Arc<ResolverGeneric<S>>>;
+
+/// What the walkers of both revisions have in common.
+pub(crate) struct Shared<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) cwd: &'a Path,
+    pub(crate) types: bool,
+    pub(crate) trace: &'a [TraceEdge],
+    pub(crate) links: Arc<Links>,
+    /// Changed files outside `root`: all a link can see of another repository.
+    pub(crate) outside: Arc<[PathBuf]>,
+}
 
 /// Builds entry graphs over one revision. Resolvers and each file's resolved dependencies
 /// are kept for the whole analysis, so entries that share files resolve them once; both
@@ -185,32 +201,29 @@ pub(crate) struct Walker<'c, S: Source> {
     resolvers: Mutex<ResolverCache<S>>,
     configs: Mutex<FxHashMap<PathBuf, Arc<FileConfig>>>,
     trace: FxHashMap<PathBuf, Vec<PathBuf>>,
+    links: Arc<Links>,
+    outside: Arc<[PathBuf]>,
     edges: Mutex<FxHashMap<EdgeKey, Arc<Dependencies>>>,
 }
 
 impl<'c, S: Source> Walker<'c, S> {
-    pub(crate) fn new(
-        source: S,
-        root: &Path,
-        types: bool,
-        parses: &'c ParseCache,
-        trace: &[TraceEdge],
-        cwd: &Path,
-        revision: &str,
-    ) -> Self {
+    pub(crate) fn new(source: S, parses: &'c ParseCache, revision: &str, shared: &Shared<'_>) -> Self {
         let mut traced: FxHashMap<PathBuf, Vec<PathBuf>> = FxHashMap::default();
-        for edge in trace.iter().filter(|e| e.revision.as_deref().is_none_or(|side| side == revision)) {
-            traced.entry(crate::absolute(cwd, &edge.from)).or_default().push(crate::absolute(cwd, &edge.to));
+        for edge in shared.trace.iter().filter(|e| e.revision.as_deref().is_none_or(|side| side == revision)) {
+            let (from, to) = (crate::absolute(shared.cwd, &edge.from), crate::absolute(shared.cwd, &edge.to));
+            traced.entry(from).or_default().push(to);
         }
         Self {
             source,
-            root: root.to_path_buf(),
-            types,
+            root: shared.root.to_path_buf(),
+            types: shared.types,
             parses,
             manifests: Manifests::default(),
             resolvers: Mutex::default(),
             configs: Mutex::default(),
             trace: traced,
+            links: Arc::clone(&shared.links),
+            outside: Arc::clone(&shared.outside),
             edges: Mutex::default(),
         }
     }
@@ -285,6 +298,12 @@ impl<'c, S: Source> Walker<'c, S> {
                         frontier.push((id, Arc::clone(&context)));
                     }
                 }
+                for dependency in &dependencies.linked {
+                    if let Some(id) = graph.insert(dependency.clone(), Some(parent)) {
+                        graph.linked.insert(dependency.clone());
+                        frontier.push((id, Arc::clone(&context)));
+                    }
+                }
                 for dependency in traced {
                     if let Some(id) = graph.insert(dependency.clone(), Some(parent)) {
                         graph.traced.insert(dependency);
@@ -333,16 +352,33 @@ impl<'c, S: Source> Walker<'c, S> {
 
     fn resolve_all(&self, context: &Context, file: &Path) -> Dependencies {
         let mut deps = Dependencies::default();
-        if !imports::is_parseable(file) || !is_followed(&self.root, file) {
+        if !is_followed(&self.root, file) {
             return deps;
         }
+        if imports::is_parseable(file) {
+            self.resolve_imports(context, file, &mut deps);
+        }
+        if !self.links.is_empty() {
+            for target in self.links.of_file(file, || self.source.read_to_string(file).ok()) {
+                self.resolve_target(file, &target, &mut deps.linked);
+            }
+        }
+        for found in [&mut deps.files, &mut deps.linked] {
+            found.retain(|path| path != file);
+            found.sort();
+            found.dedup();
+        }
+        deps
+    }
+
+    fn resolve_imports(&self, context: &Context, file: &Path, deps: &mut Dependencies) {
         if self.source.symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
             if let Ok(target) = self.source.canonicalize(file)
                 && is_followed(&self.root, &target)
             {
                 deps.files.push(target);
             }
-            return deps;
+            return;
         }
         let dir = file.parent().unwrap_or(&self.root);
         let local;
@@ -381,6 +417,13 @@ impl<'c, S: Source> Walker<'c, S> {
                             }
                         }
                     }
+                    // A linked request is accounted for even when nothing is there to resolve.
+                    if let Some(targets) = self.links.of_import(file, request) {
+                        resolved = true;
+                        for target in &targets {
+                            self.resolve_target(file, target, &mut deps.linked);
+                        }
+                    }
                     if !resolved {
                         deps.unknown.push(format!("unresolved module {request}"));
                     }
@@ -401,10 +444,27 @@ impl<'c, S: Source> Walker<'c, S> {
                 Kind::GlobExcept(excluded) => self.resolve_glob(dir, request, excluded, &mut deps.files),
             }
         }
-        deps.files.retain(|path| path != file);
-        deps.files.sort();
-        deps.files.dedup();
-        deps
+    }
+
+    /// The files a link target names in this revision. Outside the repository there is no
+    /// tree to read, so a target there names the changed files it matches.
+    fn resolve_target(&self, file: &Path, target: &Target, found: &mut Vec<PathBuf>) {
+        let prefix = target.prefix();
+        let inside = prefix.starts_with(&self.root);
+        if !target.glob {
+            if inside {
+                self.resolve_path(file, &target.path, found);
+            } else {
+                found.extend(self.outside.iter().filter(|path| path.starts_with(&target.path)).cloned());
+            }
+            return;
+        }
+        let Some(matcher) = target.matcher() else { return };
+        if !inside {
+            found.extend(self.outside.iter().filter(|path| matcher.is_match(path)).cloned());
+        } else if is_followed(&self.root, &prefix) {
+            found.extend(self.source.files_under(&prefix).into_iter().filter(|path| matcher.is_match(path)));
+        }
     }
 
     fn resolve_module(

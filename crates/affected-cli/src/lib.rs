@@ -115,6 +115,8 @@ pub fn options(args: &Args, config: Option<Config>, context: Context<'_>) -> Res
         .types(args.types.or(config.types).unwrap_or(true))
         .globals(globals);
     options.strict = args.strict || config.strict.unwrap_or(false);
+    options.links = config.links;
+    options.repos = config.repos;
     if let Some(trace) = &args.trace {
         options.trace = trace_edges(&options.cwd.join(trace))?;
     }
