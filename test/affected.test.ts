@@ -194,6 +194,8 @@ test('links declare the dependencies no import shows', async t => {
     const why = (await affectedAsync({ ...options, changed: [file] })).why('job', { details: true })
     assert.deepEqual([why.reason, why.chain], ['link', chain])
   }
+  // @ts-expect-error the direct API also rejects mixed matchers at runtime
+  assert.throws(() => affected({ ...options, links: [{ from: 'src/**', import: '#avro/*', to: 'schemas/**' }] }), /invalid link 0/)
   assert.throws(() => affected({ ...options, links: [{ from: 'a/<name>.ts', to: 'b/<nmae>.ts' }] }), /invalid link 0: `<nmae>` is not captured/)
 })
 

@@ -53,7 +53,8 @@ reports `unresolved module`, so `strict` stops selecting everything that imports
 
 `from` and `match` links apply to any file the graph reaches, including files that are not code. That
 is what lets a template's includes be followed: the first link puts the `.ejs` in the graph, the second
-reads it.
+reads it. If a matching file cannot be read as UTF-8, its consumer gets a diagnostic and strict mode
+selects it on a nonempty diff.
 
 ## Patterns
 
@@ -67,7 +68,7 @@ Patterns are globs relative to `cwd`: `*` and `?` stay within a path segment, `*
 
 `to` repeats a capture by name. Add a case to rewrite it: `<name|snake>`, `kebab`, `camel`, `pascal`,
 `lower`, `upper`. `CandidateExport`, `candidate_export` and `candidate-export` all split into the same
-words, so any casing converts to any other.
+words. Acronyms stay together, so `HTTPServer` becomes `http_server` with `snake`.
 
 With `match`, `to` reads the regex groups as `$1`, `$2` … or, for `(?<name>…)`, as `<name>`. A `RegExp`
 keeps its `i`, `m` and `s` flags. In JSON, `match` is a string in
@@ -85,7 +86,7 @@ A target is a path or a glob. A directory stands for everything below it.
 
 `to` takes a list when one file depends on several places. A target that matches nothing adds nothing:
 a link is a claim about files that exist. Targets are matched against each revision's file list, so a
-schema the PR adds or deletes still hits.
+schema the PR adds or deletes still hits. A malformed target glob raises an error identifying the link.
 
 ## Other repositories
 
@@ -106,6 +107,9 @@ Now a change to `../data/proto/job.proto` hits every gateway entry that imports 
 chain ending in `../data/proto/job.proto`. This answers "which of my tests does this change in the other
 repository reach", before the client package is published and bumped. After the bump, the version change
 in `package.json` and the lockfile selects the same files on its own.
+
+The checkout may also live under the primary repository, for example at `vendor/data`. Its own diff
+supplies the changed paths, including deletions and committed-only changes.
 
 Where the other repository's changes come from:
 

@@ -1,4 +1,5 @@
 import type * as Native from '../native.cjs'
+import { isLink } from './config.ts'
 
 type Targets = string | readonly string[]
 
@@ -14,14 +15,14 @@ type Targets = string | readonly string[]
  */
 export type Link =
   /** Files at a path: generated code and its schema, a test and its snapshot. */
-  | { readonly from: string; readonly to: Targets }
+  | { readonly from: string; readonly import?: never; readonly match?: never; readonly to: Targets }
   /** Files importing a module specifier. The import counts as resolved even with no file behind it. */
-  | { readonly import: string; readonly to: Targets }
+  | { readonly import: string; readonly from?: never; readonly match?: never; readonly to: Targets }
   /**
    * Files naming a dependency in their text, once per match. `to` reads the groups as `$1`
    * or `<name>`. A string is Rust regex syntax: no lookaround, no backreferences.
    */
-  | { readonly from: string; readonly match: string | RegExp; readonly to: Targets }
+  | { readonly from: string; readonly import?: never; readonly match: string | RegExp; readonly to: Targets }
 
 /** Another checkout: its path, or the path with the base to compare against or its changed files. */
 export type RepoInput = string | { readonly path: string; readonly base?: string; readonly changed?: readonly string[] }
@@ -32,10 +33,11 @@ function pattern(match: string | RegExp): string {
   return (flags && `(?${flags})`) + match.source
 }
 
-export function toNativeLink(link: Link): Native.NativeLink {
+export function toNativeLink(link: Link, index: number): Native.NativeLink {
+  if (!isLink(link)) throw new TypeError(`invalid link ${index}: expected { from, to }, { import, to } or { from, match, to }`)
   const to = typeof link.to === 'string' ? [link.to] : [...link.to]
-  if ('import' in link) return { specifier: link.import, to }
-  return { from: link.from, ...('match' in link && { pattern: pattern(link.match) }), to }
+  if (link.import !== undefined) return { specifier: link.import, to }
+  return { from: link.from, ...(link.match !== undefined && { pattern: pattern(link.match) }), to }
 }
 
 export function toNativeRepo([name, repo]: [string, RepoInput]): Native.NativeRepo {

@@ -48,7 +48,7 @@ function entryInput(value: unknown): value is EntryInput {
   return (typeof from === 'string' || strings(from)) && (inputs === undefined || strings(inputs)) && !Object.keys(rest).length
 }
 
-function link(value: unknown): value is Link {
+export function isLink(value: unknown): value is Link {
   if (typeof value !== 'object' || value === null) return false
   const { from, import: specifier, match, to, ...rest } = value as Record<string, unknown>
   const source = specifier === undefined ? typeof from === 'string' : typeof specifier === 'string' && from === undefined && match === undefined
@@ -82,7 +82,7 @@ export function parseConfig(value: unknown, file: string): AffectedConfig {
   if (links !== undefined) {
     if (!Array.isArray(links)) invalid('"links" must be a list')
     ;(links as unknown[]).forEach((item, index) => {
-      if (!link(item)) invalid(`links[${index}] must be { from, to }, { import, to } or { from, match, to }`)
+      if (!isLink(item)) invalid(`links[${index}] must be { from, to }, { import, to } or { from, match, to }`)
     })
   }
   if (repos !== undefined) {

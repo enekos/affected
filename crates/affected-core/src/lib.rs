@@ -21,7 +21,7 @@ use std::sync::Arc;
 use git::Git;
 use globset::GlobSet;
 use graph::{Graph, ParseCache, Shared, Walker};
-use links::Links;
+use links::{Checkout, Links};
 pub use links::{Link, LinkFrom, Repo};
 use oxc_resolver::FileSystem;
 use rayon::prelude::*;
@@ -283,19 +283,29 @@ pub fn analyze(options: &Options) -> Result<Report, Error> {
     for repo in &options.repos {
         let path = absolute(&cwd, &repo.path);
         let path = dunce::canonicalize(&path).map_err(|source| Error::Io { path, source })?;
-        match (&repo.changed, repo.base.as_ref().or(options.base.as_ref())) {
-            (Some(changed), _) => foreign.extend(changed.iter().map(|file| absolute(&path, file))),
+        let mut files: Vec<_> = match (&repo.changed, repo.base.as_ref().or(options.base.as_ref())) {
+            (Some(files), _) => files.iter().map(|file| absolute(&path, file)).collect(),
             (None, Some(base)) => {
                 let git = Git::discover(&path).ok_or_else(|| Error::NotARepository(path.clone()))?;
-                foreign.extend(git.changed_since(&git.merge_base(base)?, options.uncommitted)?);
+                git.changed_since(&git.merge_base(base)?, options.uncommitted)?
             }
-            // Without a base its changes can only arrive in `changed`.
-            (None, None) => {}
+            (None, None) => Vec::new(),
+        };
+        files.retain(|file| file.starts_with(&path));
+        if options.changed.is_some() {
+            files.extend(changed.iter().filter(|file| file.starts_with(&path)).cloned());
         }
-        repos.push((repo.name.clone(), path));
+        files.sort();
+        files.dedup();
+        foreign.extend(files.iter().cloned());
+        repos.push(Arc::new(Checkout { name: repo.name.clone(), path, changed: files }));
     }
-    let scope =
-        Scope { cwd: &cwd, root: &root, links: Arc::new(Links::compile(&options.links, &repos, &cwd)?), foreign };
+    let links = Links::compile(&options.links, &repos, &cwd)?;
+    // Lockfile and manifest analysis belongs to the primary checkout only.
+    foreign.extend(changed.extract_if(.., |path| links.is_foreign(&root, path)));
+    foreign.sort();
+    foreign.dedup();
+    let scope = Scope { cwd: &cwd, root: &root, links, foreign };
     if !options.uncommitted
         && let (Some(_), Some(git)) = (&fork_point, &git)
     {
@@ -309,7 +319,7 @@ pub fn analyze(options: &Options) -> Result<Report, Error> {
 struct Scope<'a> {
     cwd: &'a Path,
     root: &'a Path,
-    links: Arc<Links>,
+    links: Links,
     /// Changed files of the other repositories.
     foreign: Vec<PathBuf>,
 }
@@ -327,8 +337,7 @@ fn analyze_trees(
     // Two committed snapshots can both differ from disk *and* from one another.
     let cache = if options.uncommitted { &head_cache } else { &base_cache };
     let Scope { cwd, root, links, foreign } = scope;
-    let outside = changed.iter().chain(foreign).filter(|path| !path.starts_with(root)).cloned().collect();
-    let shared = Shared { root, cwd, types: options.types, trace: &options.trace, links: Arc::clone(links), outside };
+    let shared = Shared { root, cwd, types: options.types, trace: &options.trace, links, foreign };
     let head = Walker::new(tree, &head_cache, "head", &shared);
     let base = base_tree.map(|tree| Walker::new(tree, cache, "base", &shared));
     for (_, entry) in entries {

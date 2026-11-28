@@ -8,6 +8,7 @@
 //! wildcards of its own.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use regex::{Captures, Regex};
 
@@ -134,23 +135,23 @@ impl Case {
 /// Lowercase words of an identifier in any casing: `candidate_export`, `CandidateExport`
 /// and `candidate-export` all give `[candidate, export]`.
 fn words(value: &str) -> Vec<String> {
-    let mut words: Vec<String> = Vec::new();
-    let mut previous_lower = false;
-    for ch in value.chars() {
-        if !ch.is_alphanumeric() {
-            previous_lower = false;
-            words.push(String::new());
-            continue;
-        }
-        if words.is_empty() || (ch.is_uppercase() && previous_lower) {
-            words.push(String::new());
-        }
-        previous_lower = ch.is_lowercase() || ch.is_numeric();
-        if let Some(word) = words.last_mut() {
+    let mut words = Vec::new();
+    for token in value.split(|ch: char| !ch.is_alphanumeric()).filter(|s| !s.is_empty()) {
+        let mut word = String::new();
+        let mut previous_lower = false;
+        let mut chars = token.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if !word.is_empty()
+                && ch.is_uppercase()
+                && (previous_lower || chars.peek().is_some_and(|c| c.is_lowercase()))
+            {
+                words.push(std::mem::take(&mut word));
+            }
+            previous_lower = ch.is_lowercase() || ch.is_numeric();
             word.extend(ch.to_lowercase());
         }
+        words.push(word);
     }
-    words.retain(|word| !word.is_empty());
     words
 }
 
@@ -161,11 +162,19 @@ enum Part {
     Group(usize),
 }
 
+/// Paths reported by this particular checkout, including deletions.
+#[derive(Debug)]
+pub(crate) struct Checkout {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) changed: Vec<PathBuf>,
+}
+
 #[derive(Debug)]
 enum Base {
     Cwd,
     Importer,
-    Repo(PathBuf),
+    Repo(Arc<Checkout>),
 }
 
 #[derive(Debug)]
@@ -175,11 +184,16 @@ struct Template {
     glob: bool,
 }
 
-/// A link target for one dependent file: an absolute path, or a glob over absolute paths.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Target {
-    pub(crate) path: PathBuf,
-    pub(crate) glob: bool,
+/// The literal search root, the glob below it (if any), and the source of foreign candidates.
+#[derive(Debug)]
+pub(crate) struct Target<'a> {
+    pub(crate) prefix: PathBuf,
+    pub(crate) glob: Option<String>,
+    pub(crate) changed: Option<&'a [PathBuf]>,
+}
+
+fn target_glob(text: &str) -> Result<globset::Glob, globset::Error> {
+    globset::GlobBuilder::new(text).literal_separator(true).backslash_escape(false).build()
 }
 
 #[derive(Debug)]
@@ -195,6 +209,7 @@ pub(crate) struct Links {
     cwd: PathBuf,
     files: Vec<Rule>,
     imports: Vec<Rule>,
+    repos: Vec<Arc<Checkout>>,
 }
 
 const GLOB_CHARS: [char; 4] = ['*', '?', '[', '{'];
@@ -280,22 +295,21 @@ fn has_capture(regex: &Regex, name: &str) -> bool {
 }
 
 impl Template {
-    fn parse(
-        text: &str,
-        repos: &[(String, PathBuf)],
-        pattern: &Regex,
-        content: Option<&Regex>,
-    ) -> Result<Self, String> {
+    fn parse(text: &str, repos: &[Arc<Checkout>], pattern: &Regex, content: Option<&Regex>) -> Result<Self, String> {
         let (base, mut rest) = match text.split_once(':') {
-            // One letter is a Windows drive.
-            Some((name, rest)) if name.len() > 1 && !name.contains(['/', '<', '$']) => {
-                let known = repos.iter().find(|(known, _)| known == name);
-                let (_, path) = known.ok_or_else(|| format!("`{name}` is not in `repos`"))?;
-                (Base::Repo(path.clone()), rest)
+            Some((name, tail)) if !name.contains(['/', '<', '$']) => {
+                if let Some(repo) = repos.iter().find(|repo| repo.name == name) {
+                    (Base::Repo(Arc::clone(repo)), tail)
+                } else if name.len() == 1 && tail.starts_with(['/', '\\']) {
+                    (Base::Cwd, text)
+                } else {
+                    return Err(format!("`{name}` is not in `repos`"));
+                }
             }
             _ if text.starts_with("./") || text.starts_with("../") => (Base::Importer, text),
             _ => (Base::Cwd, text),
         };
+        let target = rest;
         let mut parts = Vec::new();
         let mut literal = String::new();
         while let Some(ch) = rest.chars().next() {
@@ -340,43 +354,61 @@ impl Template {
             parts.push(Part::Text(literal));
         }
         let glob = parts.iter().any(|part| matches!(part, Part::Text(text) if text.contains(GLOB_CHARS)));
+        if glob {
+            target_glob(target).map_err(|err| format!("invalid target glob {text:?}: {err}"))?;
+        }
         Ok(Self { base, parts, glob })
     }
 
-    fn render(&self, cwd: &Path, importer: &Path, path: &Captures<'_>, content: Option<&Captures<'_>>) -> Target {
+    fn render(&self, cwd: &Path, importer: &Path, path: &Captures<'_>, content: Option<&Captures<'_>>) -> Target<'_> {
         let named = |name: &str| content.and_then(|c| c.name(name)).or_else(|| path.name(name));
         let mut pattern = String::new();
-        for part in &self.parts {
+        for (index, part) in self.parts.iter().enumerate() {
             let value = match part {
                 Part::Text(text) => {
-                    pattern.push_str(text);
+                    // An absent leading directory capture also omits its separator.
+                    pattern.push_str(if index > 0 && pattern.is_empty() { text.trim_start_matches('/') } else { text });
                     continue;
                 }
                 Part::Capture(name, case) => case.apply(named(name).map_or("", |m| m.as_str())),
                 Part::Group(group) => content.and_then(|c| c.get(*group)).map_or("", |m| m.as_str()).to_owned(),
             };
-            // A captured `[id]` is a file name, not a character class.
-            for ch in value.chars() {
-                if self.glob && GLOB_CHARS.contains(&ch) {
-                    pattern.extend(['[', ch, ']']);
-                } else {
-                    pattern.push(ch);
-                }
+            if self.glob {
+                pattern.push_str(&globset::escape(&value));
+            } else {
+                pattern.push_str(&value);
             }
         }
-        let dir = match &self.base {
-            Base::Cwd => cwd,
-            Base::Importer => importer.parent().unwrap_or(cwd),
-            Base::Repo(path) => path,
+        let (dir, changed) = match &self.base {
+            Base::Cwd => (cwd, None),
+            Base::Importer => (importer.parent().unwrap_or(cwd), None),
+            Base::Repo(repo) => (repo.path.as_path(), Some(repo.changed.as_slice())),
         };
-        Target { path: tsconfig::normalize(&dir.join(pattern)), glob: self.glob }
+        // Only the rendered template can introduce wildcards. The actual checkout or importer
+        // directory may itself contain brackets (for example, a route named `[id]`).
+        let mut prefix = dir.to_path_buf();
+        let mut suffix = PathBuf::new();
+        for part in Path::new(&pattern).components() {
+            if part == std::path::Component::ParentDir && !suffix.as_os_str().is_empty() {
+                suffix.pop();
+            } else if !suffix.as_os_str().is_empty()
+                || (self.glob && part.as_os_str().to_string_lossy().contains(GLOB_CHARS))
+            {
+                suffix.push(part);
+            } else {
+                prefix.push(part);
+            }
+        }
+        let glob =
+            (!suffix.as_os_str().is_empty()).then(|| suffix.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"));
+        Target { prefix: tsconfig::normalize(&prefix), glob, changed }
     }
 }
 
 impl Links {
     /// `repos` are the named checkouts `<repo>:` targets resolve against, as absolute paths.
-    pub(crate) fn compile(links: &[Link], repos: &[(String, PathBuf)], cwd: &Path) -> Result<Self, Error> {
-        let mut compiled = Self { cwd: cwd.to_path_buf(), ..Self::default() };
+    pub(crate) fn compile(links: &[Link], repos: &[Arc<Checkout>], cwd: &Path) -> Result<Self, Error> {
+        let mut compiled = Self { cwd: cwd.to_path_buf(), repos: repos.to_vec(), ..Self::default() };
         for (index, link) in links.iter().enumerate() {
             let invalid = |message: String| Error::Link { index, message };
             let (pattern, content) = match &link.from {
@@ -403,12 +435,20 @@ impl Links {
         Ok(compiled)
     }
 
+    pub(crate) fn is_foreign(&self, root: &Path, path: &Path) -> bool {
+        !path.starts_with(root)
+            || self
+                .repos
+                .iter()
+                .any(|repo| repo.path != root && repo.path.starts_with(root) && path.starts_with(&repo.path))
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.files.is_empty() && self.imports.is_empty()
     }
 
     /// The targets `file` depends on by its path and, for content links, its text.
-    pub(crate) fn of_file(&self, file: &Path, read: impl Fn() -> Option<String>) -> Vec<Target> {
+    pub(crate) fn of_file(&self, file: &Path, mut read: impl FnMut() -> Option<String>) -> Vec<Target<'_>> {
         let path = crate::relative(&self.cwd, file);
         let mut targets = Vec::new();
         let mut text: Option<Option<String>> = None;
@@ -418,7 +458,7 @@ impl Links {
                 targets.extend(rule.to.iter().map(|to| to.render(&self.cwd, file, &captures, None)));
                 continue;
             };
-            let Some(text) = text.get_or_insert_with(&read) else { continue };
+            let Some(text) = text.get_or_insert_with(&mut read) else { continue };
             for found in content.captures_iter(text) {
                 targets.extend(rule.to.iter().map(|to| to.render(&self.cwd, file, &captures, Some(&found))));
             }
@@ -427,7 +467,7 @@ impl Links {
     }
 
     /// The targets a module request stands for, or `None` when no link names it.
-    pub(crate) fn of_import(&self, file: &Path, request: &str) -> Option<Vec<Target>> {
+    pub(crate) fn of_import(&self, file: &Path, request: &str) -> Option<Vec<Target<'_>>> {
         let mut targets = None;
         for rule in &self.imports {
             if let Some(captures) = rule.pattern.captures(request) {
@@ -440,19 +480,9 @@ impl Links {
     }
 }
 
-impl Target {
-    /// The deepest directory every match lives under; the path itself without wildcards.
-    pub(crate) fn prefix(&self) -> PathBuf {
-        if !self.glob {
-            return self.path.clone();
-        }
-        self.path.components().take_while(|part| !part.as_os_str().to_string_lossy().contains(GLOB_CHARS)).collect()
-    }
-
-    /// `*` stays within one path segment, `**` crosses them.
-    pub(crate) fn matcher(&self) -> Option<globset::GlobMatcher> {
-        let text = self.path.to_string_lossy().replace('\\', "/");
-        Some(globset::GlobBuilder::new(&text).literal_separator(true).build().ok()?.compile_matcher())
+impl Target<'_> {
+    pub(crate) fn matcher(&self) -> Result<Option<globset::GlobMatcher>, globset::Error> {
+        self.glob.as_deref().map(|glob| target_glob(glob).map(|g| g.compile_matcher())).transpose()
     }
 }
 
@@ -464,10 +494,17 @@ mod tests {
         Link::new(from, to.iter().copied())
     }
 
-    fn targets(links: &[Link], file: &str, text: &str) -> Vec<String> {
-        let compiled = Links::compile(links, &[("data".into(), "/data".into())], Path::new("/repo")).unwrap();
-        let found = compiled.of_file(&Path::new("/repo").join(file), || Some(text.to_owned()));
-        found.iter().map(|target| target.path.to_string_lossy().into_owned()).collect()
+    fn data() -> Arc<Checkout> {
+        Arc::new(Checkout { name: "d".into(), path: "/data".into(), changed: Vec::new() })
+    }
+
+    fn targets(links: &[Link], file: &str, text: &str) -> Vec<PathBuf> {
+        let compiled = Links::compile(links, &[], Path::new("/repo")).unwrap();
+        compiled
+            .of_file(&Path::new("/repo").join(file), || Some(text.to_owned()))
+            .into_iter()
+            .map(|t| t.prefix)
+            .collect()
     }
 
     #[test]
@@ -478,27 +515,39 @@ mod tests {
         )];
         assert_eq!(
             targets(&links, "server/generated/proto/admin/CandidateExport.ts", ""),
-            ["/repo/proto/admin/candidate_export.proto"]
+            [Path::new("/repo/proto/admin/candidate_export.proto")]
         );
-        assert_eq!(targets(&links, "server/generated/proto/Actor.ts", ""), ["/repo/proto/actor.proto"]);
+        assert_eq!(targets(&links, "server/generated/proto/Actor.ts", ""), [Path::new("/repo/proto/actor.proto")]);
         assert!(targets(&links, "server/other/Actor.ts", "").is_empty());
+    }
+
+    #[test]
+    fn an_empty_leading_capture_keeps_the_target_in_its_checkout() {
+        let links = [link(
+            LinkFrom::Files("src/<**dir>/<name>.ts".into()),
+            &["<dir>/<name|snake>.proto", "d:<dir>/<name|snake>.proto"],
+        )];
+        let compiled = Links::compile(&links, &[data()], Path::new("/repo")).unwrap();
+        let targets = compiled.of_file(Path::new("/repo/src/HTTPServer.ts"), || None);
+        assert_eq!(targets[0].prefix, Path::new("/repo/http_server.proto"));
+        assert_eq!(targets[1].prefix, Path::new("/data/http_server.proto"));
     }
 
     #[test]
     fn a_target_is_relative_to_cwd_the_importer_or_a_repo() {
         let links = [link(
             LinkFrom::Files("src/<**dir>/<name>.test.ts".into()),
-            &["./__snapshots__/<name>.test.ts.snap", "fixtures/<name>/**", "data:proto/**"],
+            &["./__snapshots__/<name>.test.ts.snap", "fixtures/<name>/**", "d:proto/**"],
         )];
-        let compiled = Links::compile(&links, &[("data".into(), "/data".into())], Path::new("/repo")).unwrap();
+        let compiled = Links::compile(&links, &[data()], Path::new("/repo")).unwrap();
         let found = compiled.of_file(Path::new("/repo/src/a/b/x.test.ts"), || None);
-        let seen: Vec<_> = found.iter().map(|t| (t.path.to_string_lossy().into_owned(), t.glob)).collect();
+        let seen: Vec<_> = found.iter().map(|t| (t.prefix.as_path(), t.glob.as_deref(), t.changed.is_some())).collect();
         assert_eq!(
             seen,
             [
-                ("/repo/src/a/b/__snapshots__/x.test.ts.snap".to_owned(), false),
-                ("/repo/fixtures/x/**".to_owned(), true),
-                ("/data/proto/**".to_owned(), true),
+                (Path::new("/repo/src/a/b/__snapshots__/x.test.ts.snap"), None, false),
+                (Path::new("/repo/fixtures/x"), Some("**"), false),
+                (Path::new("/data/proto"), Some("**"), true),
             ]
         );
     }
@@ -512,7 +561,7 @@ mod tests {
         let text = "<%- include('layout/header') %>\n<%- include(\"layout/footer\") %>";
         assert_eq!(
             targets(&links, "emails/candidates/login/index.ejs", text),
-            ["/repo/emails/layout/header.ejs", "/repo/emails/layout/footer.ejs"]
+            [Path::new("/repo/emails/layout/header.ejs"), Path::new("/repo/emails/layout/footer.ejs")]
         );
     }
 
@@ -521,8 +570,9 @@ mod tests {
         let links = [link(LinkFrom::Import("{#,@}avro/<kind>{,/**}".into()), &["schemas/avro/<kind>/**"])];
         let compiled = Links::compile(&links, &[], Path::new("/repo")).unwrap();
         let found = compiled.of_import(Path::new("/repo/a.ts"), "#avro/events").unwrap();
-        assert_eq!(found, [Target { path: "/repo/schemas/avro/events/**".into(), glob: true }]);
-        assert_eq!(found[0].prefix(), Path::new("/repo/schemas/avro/events"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].prefix, Path::new("/repo/schemas/avro/events"));
+        assert_eq!(found[0].glob.as_deref(), Some("**"));
         assert!(compiled.of_import(Path::new("/repo/a.ts"), "@avro/commands/Foo").is_some());
         assert!(compiled.of_import(Path::new("/repo/a.ts"), "avro").is_none());
     }
@@ -532,13 +582,15 @@ mod tests {
         let links = [link(LinkFrom::Files("pages/<name>.tsx".into()), &["data/<name>/*.json"])];
         let compiled = Links::compile(&links, &[], Path::new("/repo")).unwrap();
         let found = compiled.of_file(Path::new("/repo/pages/[id].tsx"), || None);
-        assert_eq!(found[0].path, Path::new("/repo/data/[[]id]/*.json"));
-        assert!(found[0].matcher().unwrap().is_match("/repo/data/[id]/a.json"));
-        assert_eq!(found[0].prefix(), Path::new("/repo/data"));
+        assert_eq!(found[0].prefix, Path::new("/repo/data"));
+        let matcher = found[0].matcher().unwrap().unwrap();
+        assert!(matcher.is_match("[id]/a.json"));
+        assert!(!matcher.is_match("i/a.json"));
     }
 
     #[test]
     fn words_split_on_case_and_separators() {
+        assert_eq!(words("HTTPServer"), ["http", "server"]);
         assert_eq!(words("CandidateExport"), ["candidate", "export"]);
         assert_eq!(words("pipeline_applications"), ["pipeline", "applications"]);
         assert_eq!(words("oauth2Token"), ["oauth2", "token"]);
@@ -558,6 +610,9 @@ mod tests {
         assert!(error(LinkFrom::Files("a/*.ts".into()), &["b/<x|shout>"]).to_string().contains("unknown case"));
         assert!(
             error(LinkFrom::Content { files: "a".into(), pattern: "(".into() }, &["b"]).to_string().contains("link 0")
+        );
+        assert!(
+            error(LinkFrom::Import("#virtual".into()), &["fixtures/[abc"]).to_string().contains("invalid target glob")
         );
         assert!(error(LinkFrom::Files("a".into()), &[]).to_string().contains("`to` is empty"));
         assert!(error(LinkFrom::Files("a".into()), &["dta:proto/**"]).to_string().contains("`dta` is not in `repos`"));
