@@ -77,6 +77,14 @@ in `why`.
 - The base graph reads `node_modules` from the working tree's install, not the base revision's.
 - An import whose case differs from the file (`./Foo` for `foo.ts`) resolves on macOS but is not matched
   to the changed path.
-- Bundler-only aliases (Vite/webpack `resolve.alias`) are not read; mirror them in tsconfig `paths`.
+- Bundler-only aliases (Vite/webpack `resolve.alias`) are not read; mirror them in tsconfig `paths`, or
+  declare them as an [`import` link](guides/links.html).
+- A tsconfig that extends a file a build generates (`.svelte-kit/tsconfig.json`, `.nuxt/tsconfig.json`)
+  cannot be loaded before that step. As an entry it is an error; for file entries its directory resolves
+  without it, so relative imports are still followed, `paths` aliases are not, and each file reports the
+  missing config as a diagnostic.
+- An installed workspace package is followed to its source; before `install`, or when its `main` points at
+  an unbuilt `dist/`, it is a leaf. A [`packageSource` link](guides/links.html#workspace-packages-consumed-through-their-build-output)
+  points it at the source.
 
 See the [roadmap](https://github.com/enekos/affected/blob/main/ROADMAP.md) for what is planned.

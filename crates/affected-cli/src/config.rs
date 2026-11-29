@@ -9,10 +9,10 @@
 //!   },
 //!   "globals": ["pnpm-lock.yaml"],
 //!   "links": [
-//!     { "from": "src/generated/proto/<name>.ts", "to": "proto/<name|snake>.proto" },
-//!     { "import": "@acme/data-client{,/**}", "to": "data:proto/**" }
+//!     { "from": "src/generated/<name>.ts", "to": "proto/<name|snake>.proto" },
+//!     { "import": "@acme/api-client{,/**}", "to": "api:proto/**" }
 //!   ],
-//!   "repos": { "data": "../data" },
+//!   "repos": { "api": "../api" },
 //!   "base": "auto",
 //!   "strict": true,
 //!   "types": true
@@ -244,10 +244,10 @@ mod tests {
             r##"{
               "links": [
                 { "from": "src/generated/<name>.ts", "to": "proto/<name|snake>.proto" },
-                { "import": "#avro/*", "to": ["schemas/avro/**", "data:schemas/**"] },
+                { "import": "#gen/*", "to": ["schemas/**", "api:schemas/**"] },
                 { "from": "emails/**/*.ejs", "match": "include\\('([^']+)'\\)", "to": "./$1.ejs" }
               ],
-              "repos": { "data": "../data", "auth": { "path": "../auth", "base": "origin/main", "changed": ["a"] } }
+              "repos": { "api": "../api", "auth": { "path": "../auth", "base": "origin/main", "changed": ["a"] } }
             }"##,
         )
         .unwrap();
@@ -256,19 +256,19 @@ mod tests {
             config.links,
             [
                 Link::new(LinkFrom::Files("src/generated/<name>.ts".into()), ["proto/<name|snake>.proto"]),
-                Link::new(LinkFrom::Import("#avro/*".into()), ["schemas/avro/**", "data:schemas/**"]),
+                Link::new(LinkFrom::Import("#gen/*".into()), ["schemas/**", "api:schemas/**"]),
                 Link::new(content, ["./$1.ejs"]),
             ]
         );
         let mut auth = Repo::new("auth", "../auth");
         auth.base = Some("origin/main".into());
         auth.changed = Some(vec!["a".into()]);
-        assert_eq!(config.repos, [Repo::new("data", "../data"), auth]);
+        assert_eq!(config.repos, [Repo::new("api", "../api"), auth]);
 
         assert!(Config::parse(r#"{ "links": [{ "to": "a" }] }"#).unwrap_err().starts_with("links[0]: pass either"));
         assert!(Config::parse(r#"{ "links": [{ "from": "a", "import": "b", "to": "a" }] }"#).is_err());
         assert!(Config::parse(r#"{ "links": [{ "from": "a", "too": "a" }] }"#).is_err());
-        assert!(Config::parse(r#"{ "repos": { "data": 1 } }"#).unwrap_err().starts_with("repos.data: expected"));
+        assert!(Config::parse(r#"{ "repos": { "api": 1 } }"#).unwrap_err().starts_with("repos.api: expected"));
     }
 
     #[test]

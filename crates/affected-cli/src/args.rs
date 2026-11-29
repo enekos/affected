@@ -20,7 +20,7 @@ Options:
   --input, -i <name>=<glob>   A changed file matching <glob> hits entry <name>; repeat for several
   --strict                    Select entries with incomplete analysis when any files changed
   --trace <file>              Read traced edges [{from,to,revision?}] from JSON
-  --config <file>             Read entries, globals, base, strict and types from JSON (default: ./affected.config.json)
+  --config <file>             Read entries, links, repos and defaults from JSON (default: ./affected.config.json)
   --graph mermaid             Print the impact diagram as fenced Markdown
   --json                      Print the full report as JSON
   --names                     Print the names of the hit entries, one per line
