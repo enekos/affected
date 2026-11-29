@@ -226,6 +226,10 @@ pub enum Error {
     Glob { glob: String, message: String },
     #[error("entry not found: {0}")]
     EntryNotFound(PathBuf),
+    #[error(
+        "{config} extends {extends}, which does not exist; generate it first (for example `svelte-kit sync` or `nuxi prepare`)"
+    )]
+    MissingExtends { config: PathBuf, extends: PathBuf },
     #[error("invalid tsconfig {path}: {message}")]
     Tsconfig { path: PathBuf, message: String },
     #[error("git {command} failed: {stderr}")]
