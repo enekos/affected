@@ -3,6 +3,9 @@ import type * as Native from '../native.cjs'
 
 const native: typeof Native = createRequire(import.meta.url)('../native.cjs')
 
+import { toNativeLink, toNativeRepo, type Link, type RepoInput } from './links.ts'
+
+export { links, type Link, type RepoInput } from './links.ts'
 export { compareShadow, shadowPlan, type ShadowPlan } from './shadow.ts'
 export { defineConfig, findConfig, loadConfig, parseConfig, type AffectedConfig, type Runner } from './config.ts'
 export { detectRunner, discoverTests, testEntries, type DiscoverOptions, type TestFile, type TestSuite } from './tests.ts'
@@ -79,6 +82,10 @@ export interface AffectedOptions<Name extends string = string> {
   trace?: readonly TraceEdge[]
   /** Globs (relative to `cwd`) whose changes hit every entry, such as a shared config. */
   globals?: readonly string[]
+  /** Dependencies no import shows, such as generated code and the schema it comes from. */
+  links?: readonly Link[]
+  /** Other checkouts by name, relative to `cwd`: a link target `'<name>:<glob>'` sees their changes. */
+  repos?: Readonly<Record<string, RepoInput>>
 }
 
 export interface Entry<Name extends string = string> {
@@ -183,7 +190,7 @@ function toNativeEntry([name, input]: [string, EntryInput]): Native.NativeEntry 
   return { name, paths: toPaths(from), ...(inputs !== undefined && { inputs: [...inputs] }) }
 }
 
-function toNative({ cwd, entries, base, changed, uncommitted, types, globals, strict, trace, graph }: AffectedOptions): Native.NativeOptions {
+function toNative({ cwd, entries, base, changed, uncommitted, types, globals, strict, trace, graph, links, repos }: AffectedOptions): Native.NativeOptions {
   return {
     cwd: cwd ?? process.cwd(),
     entries: Object.entries<EntryInput>(entries).map(toNativeEntry),
@@ -195,6 +202,8 @@ function toNative({ cwd, entries, base, changed, uncommitted, types, globals, st
     ...(graph && { mermaid: true }),
     ...(trace && { trace: [...trace] }),
     ...(globals !== undefined && { globals: [...globals] }),
+    ...(links && { links: links.map(toNativeLink) }),
+    ...(repos && { repos: Object.entries(repos).map(toNativeRepo) }),
   }
 }
 

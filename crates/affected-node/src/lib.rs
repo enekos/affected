@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use affected_core::{Entry, Options, Report, TraceEdge};
+use affected_core::{Entry, Link, Options, Repo, Report, TraceEdge};
 use napi::bindgen_prelude::{AsyncTask, Env, Error, Result, Status, Task};
 use napi_derive::napi;
 
@@ -20,6 +20,25 @@ pub struct NativeTraceEdge {
     pub from: String,
     pub to: String,
     pub revision: Option<String>,
+}
+
+/// `from`, `specifier`, or `from` with `pattern`: see `Link` in `index.ts`.
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeLink {
+    pub from: Option<String>,
+    pub specifier: Option<String>,
+    pub pattern: Option<String>,
+    pub to: Vec<String>,
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeRepo {
+    pub name: String,
+    pub path: String,
+    pub base: Option<String>,
+    pub changed: Option<Vec<String>>,
 }
 
 #[napi(object)]
@@ -43,6 +62,8 @@ pub struct NativeOptions {
     pub strict: Option<bool>,
     pub mermaid: Option<bool>,
     pub trace: Option<Vec<NativeTraceEdge>>,
+    pub links: Option<Vec<NativeLink>>,
+    pub repos: Option<Vec<NativeRepo>>,
 }
 
 #[napi(object)]
@@ -67,8 +88,10 @@ pub struct NativeReport {
     pub entries: Vec<NativeEntryReport>,
 }
 
-impl From<NativeOptions> for Options {
-    fn from(native: NativeOptions) -> Self {
+impl TryFrom<NativeOptions> for Options {
+    type Error = Error;
+
+    fn try_from(native: NativeOptions) -> Result<Self> {
         let mut options = Options::new(native.cwd)
             .uncommitted(native.uncommitted.unwrap_or(true))
             .types(native.types.unwrap_or(true))
@@ -93,7 +116,18 @@ impl From<NativeOptions> for Options {
         if let Some(changed) = native.changed {
             options = options.changed(changed.into_iter().map(PathBuf::from).collect());
         }
-        options
+        for (index, link) in native.links.unwrap_or_default().into_iter().enumerate() {
+            let link = Link::from_parts(link.from, link.specifier, link.pattern, link.to)
+                .map_err(|message| Error::new(Status::InvalidArg, format!("invalid link {index}: {message}")))?;
+            options = options.link(link);
+        }
+        for repo in native.repos.unwrap_or_default() {
+            let mut checkout = Repo::new(repo.name, repo.path);
+            checkout.base = repo.base;
+            checkout.changed = repo.changed.map(|changed| changed.into_iter().map(PathBuf::from).collect());
+            options = options.repo(checkout);
+        }
+        Ok(options)
     }
 }
 
@@ -132,7 +166,7 @@ fn run(options: &Options) -> Result<Report> {
 #[napi]
 pub fn analyze(options: NativeOptions) -> Result<NativeReport> {
     let mermaid = options.mermaid.unwrap_or(false);
-    run(&options.into()).map(|report| NativeReport::from_report(report, mermaid))
+    run(&options.try_into()?).map(|report| NativeReport::from_report(report, mermaid))
 }
 
 /// Files matching any `include` glob and no `exclude` glob, relative to `cwd`, sorted.
@@ -159,7 +193,7 @@ impl Task for Analysis {
 }
 
 #[napi(ts_return_type = "Promise<NativeReport>")]
-pub fn analyze_async(options: NativeOptions) -> AsyncTask<Analysis> {
+pub fn analyze_async(options: NativeOptions) -> Result<AsyncTask<Analysis>> {
     let mermaid = options.mermaid.unwrap_or(false);
-    AsyncTask::new(Analysis(options.into(), mermaid))
+    Ok(AsyncTask::new(Analysis(options.try_into()?, mermaid)))
 }

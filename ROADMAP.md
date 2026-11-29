@@ -134,7 +134,11 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
       `node_modules`.
 - [ ] Bundler aliases outside tsconfig (`vite.config`, webpack `resolve.alias`), read statically.
 - [ ] `compilerOptions.types` and ambient `.d.ts` files as inputs of every root.
-- [ ] CSS `@import`/`url()`, Sass `@use`, GraphQL `#import`, HTML `<script src>`.
+- [ ] CSS `@import`/`url()`, Sass `@use`, GraphQL `#import`, HTML `<script src>`. Declarable today with a
+      `match` link; built-in readers would make them default.
+- [ ] Links by imported name: `import { Job } from '@acme/client'` → the one schema `Job` comes from, so a
+      barrel import of a generated package stops standing for every schema.
+- [ ] Cross-repo links walk the other checkout's graph instead of matching its changed files.
 - [ ] Yarn PnP.
 
 ## How to measure

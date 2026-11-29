@@ -115,6 +115,8 @@ entry), `-i <entry>=<glob>` (hits one), `--github-output`, `--github-summary`, a
 | `uncommitted` | `boolean` | With `base`, count uncommitted and untracked files. Default `true`. |
 | `types` | `boolean` | Follow `import type` edges. Default `true`. |
 | `globals` | `string[]` | Globs whose changes hit every entry, such as `.nvmrc`. |
+| `links` | `Link[]` | Dependencies no import shows: `{ from: 'src/generated/<name>.ts', to: 'proto/<name\|snake>.proto' }`, `{ import: '#avro/*', to: 'schemas/avro/**' }`, or `{ from, match, to }` for names in file contents. [Links guide](docs/guides/links.md) |
+| `repos` | `Record<name, path>` | Other checkouts; a link target `'data:proto/**'` sees their changes. |
 
 The result has `hit`, `any`, `has(name)`, `why(name)`, `entry(name)` (`{ hit, hits, chain, files }`),
 `changed` and `toString()`. `affectedAsync` runs on the libuv thread pool.

@@ -48,6 +48,14 @@ file (that is a base for further path building, not an asset).
 Dynamic requests with no static directory — `import(name)`, `` import(`${x}`) `` — are not edges. Declare
 what they load with [`inputs`](reference/api.html#entries).
 
+## Links
+
+Some dependencies are not in the code at all: generated files and their schema, a module that exists
+only after a build, a template named by a string, a package built from another repository. A
+[link](guides/links.html) declares them as a rule — files matching this depend on files matching that —
+and each match becomes an edge like any other: followed on both revisions, chained with imports, shown
+in `why`.
+
 ## Packages and manifests
 
 - **Workspace packages** resolve through their `node_modules` symlink to their source in the repository

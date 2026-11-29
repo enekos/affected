@@ -32,6 +32,8 @@ throw on invalid input (see [errors](#errors)).
 | `strict` | `boolean` | `false` | Include uncertain entries on a nonempty diff. |
 | `trace` | `TraceEdge[]` | `[]` | Additional parent-to-child dependencies, optionally bound to a revision. |
 | `globals` | `string[]` | `[]` | Globs (relative to `cwd`) whose changes hit **every** entry. |
+| `links` | `Link[]` | `[]` | Dependencies no import shows: `{ from, to }`, `{ import, to }` or `{ from, match, to }`. See [links](../guides/links.html). |
+| `repos` | `Record<string, string \| { path, base?, changed? }>` | `{}` | Other checkouts, relative to `cwd`. A link target `'<name>:<glob>'` sees their changes. See [other repositories](../guides/links.html#other-repositories). |
 
 ## Selection policy and traced inputs
 
@@ -39,7 +41,7 @@ throw on invalid input (see [errors](#errors)).
 
 Lockfile changes follow resolved packages and transitive consumers on both revisions: npm package-lock and shrinkwrap v2/v3, pnpm v6 and v9 (peer-suffixed snapshots included), and Yarn Berry (v2+; a peer dependency counts as every locked package of that name). A missing snapshot, unsupported format or version, unresolved required lockfile dependency, or a change to lockfile settings, overrides or patches selects every entry. Yarn classic (v1) and Bun lockfiles always select every entry. A global glob for a lockfile explicitly selects every entry.
 
-Pass observed dependencies as `trace: [{ from, to, revision }]`. Paths are relative to `cwd`. Use `head` or `base` to bind an observation to its snapshot. Omitting the revision applies the edge to both. `why(name)` returns the existing path array. `why(name, { details: true })` adds `reason`, `revision` and `traceSteps` (the target of each traced edge along the chain). A strict fallback has reason `unknown` and an empty chain.
+Pass observed dependencies as `trace: [{ from, to, revision }]`. Paths are relative to `cwd`. Use `head` or `base` to bind an observation to its snapshot. Omitting the revision applies the edge to both. `why(name)` returns the existing path array. `why(name, { details: true })` adds `reason` (`graph`, `link`, `trace`, `input`, `lockfile` or `unknown`), `revision` and `traceSteps` (the target of each traced edge along the chain). A strict fallback has reason `unknown` and an empty chain.
 
 ```ts
 import { nodeFileTrace } from '@vercel/nft'

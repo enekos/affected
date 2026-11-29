@@ -171,6 +171,13 @@ test('affected.config supplies entries and defaults, and flags win', t => {
   assert.equal(run(['--config', 'other.mjs', '--names']).stdout, '')
   assert.throws(() => parseConfig({ entries: { a: 1 } }, 'x.json'), /entry "a" must be/)
   assert.throws(() => parseConfig({ tests: { runner: 'mocha' } }, 'x.json'), /tests.runner/)
+  assert.throws(() => parseConfig({ links: [{ from: 'a', import: 'b', to: 'c' }] }, 'x.json'), /links\[0\] must be/)
+  assert.throws(() => parseConfig({ repos: { data: { base: 'main' } } }, 'x.json'), /repo "data" must be/)
+  write({
+    'affected.config.json': JSON.stringify({ entries: { a: 'src/a.test.ts' }, base: 'main', links: [{ from: 'src/<name>.test.ts', to: 'fixtures/<name>/**' }] }),
+    'fixtures/a/input.json': '{}',
+  })
+  assert.equal(run(['--names']).stdout, 'a\n')
 })
 
 test('GitHub summary and substitution helpers', t => {

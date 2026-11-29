@@ -8,6 +8,7 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::imports::{self, Kind, Specifier};
+use crate::links::{Links, Target};
 use crate::manifest::{self, Manifests};
 use crate::source::Source;
 use crate::tsconfig;
@@ -53,6 +54,8 @@ pub(crate) struct Graph {
     pub(crate) unknown: Vec<(PathBuf, String)>,
     /// Target node of each trace edge chosen by the breadth-first walk.
     pub(crate) traced: FxHashSet<PathBuf>,
+    /// Likewise for each link.
+    pub(crate) linked: FxHashSet<PathBuf>,
 }
 
 impl Graph {
@@ -161,6 +164,8 @@ type EdgeKey = (Arc<Context>, PathBuf);
 #[derive(Default)]
 struct Dependencies {
     files: Vec<PathBuf>,
+    /// Dependencies a link declares.
+    linked: Vec<PathBuf>,
     unknown: Vec<String>,
 }
 
@@ -172,6 +177,16 @@ struct FileConfig {
 }
 
 type ResolverCache<S> = FxHashMap<(Context, Mode), Arc<ResolverGeneric<S>>>;
+
+/// What the walkers of both revisions have in common.
+pub(crate) struct Shared<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) cwd: &'a Path,
+    pub(crate) types: bool,
+    pub(crate) trace: &'a [TraceEdge],
+    pub(crate) links: &'a Links,
+    pub(crate) foreign: &'a [PathBuf],
+}
 
 /// Builds entry graphs over one revision. Resolvers and each file's resolved dependencies
 /// are kept for the whole analysis, so entries that share files resolve them once; both
@@ -185,32 +200,29 @@ pub(crate) struct Walker<'c, S: Source> {
     resolvers: Mutex<ResolverCache<S>>,
     configs: Mutex<FxHashMap<PathBuf, Arc<FileConfig>>>,
     trace: FxHashMap<PathBuf, Vec<PathBuf>>,
+    links: &'c Links,
+    foreign: &'c [PathBuf],
     edges: Mutex<FxHashMap<EdgeKey, Arc<Dependencies>>>,
 }
 
 impl<'c, S: Source> Walker<'c, S> {
-    pub(crate) fn new(
-        source: S,
-        root: &Path,
-        types: bool,
-        parses: &'c ParseCache,
-        trace: &[TraceEdge],
-        cwd: &Path,
-        revision: &str,
-    ) -> Self {
+    pub(crate) fn new(source: S, parses: &'c ParseCache, revision: &str, shared: &Shared<'c>) -> Self {
         let mut traced: FxHashMap<PathBuf, Vec<PathBuf>> = FxHashMap::default();
-        for edge in trace.iter().filter(|e| e.revision.as_deref().is_none_or(|side| side == revision)) {
-            traced.entry(crate::absolute(cwd, &edge.from)).or_default().push(crate::absolute(cwd, &edge.to));
+        for edge in shared.trace.iter().filter(|e| e.revision.as_deref().is_none_or(|side| side == revision)) {
+            let (from, to) = (crate::absolute(shared.cwd, &edge.from), crate::absolute(shared.cwd, &edge.to));
+            traced.entry(from).or_default().push(to);
         }
         Self {
             source,
-            root: root.to_path_buf(),
-            types,
+            root: shared.root.to_path_buf(),
+            types: shared.types,
             parses,
             manifests: Manifests::default(),
             resolvers: Mutex::default(),
             configs: Mutex::default(),
             trace: traced,
+            links: shared.links,
+            foreign: shared.foreign,
             edges: Mutex::default(),
         }
     }
@@ -241,11 +253,8 @@ impl<'c, S: Source> Walker<'c, S> {
                     return Ok(graph);
                 }
                 for project in tsconfig::load_projects(&self.source, path)? {
-                    for config in project.configs {
-                        graph.insert(config, None);
-                    }
                     let context = Arc::new(Context { tsconfig: Some(project.path), conditions: project.conditions });
-                    for file in project.roots {
+                    for file in project.configs.into_iter().chain(project.roots) {
                         if let Some(id) = graph.insert(file, None) {
                             frontier.push((id, Arc::clone(&context)));
                         }
@@ -282,6 +291,12 @@ impl<'c, S: Source> Walker<'c, S> {
                 let traced = self.trace.get(file).cloned().unwrap_or_default();
                 for dependency in &dependencies.files {
                     if let Some(id) = graph.insert(dependency.clone(), Some(parent)) {
+                        frontier.push((id, Arc::clone(&context)));
+                    }
+                }
+                for dependency in &dependencies.linked {
+                    if let Some(id) = graph.insert(dependency.clone(), Some(parent)) {
+                        graph.linked.insert(dependency.clone());
                         frontier.push((id, Arc::clone(&context)));
                     }
                 }
@@ -333,7 +348,7 @@ impl<'c, S: Source> Walker<'c, S> {
 
     fn resolve_all(&self, context: &Context, file: &Path) -> Dependencies {
         let mut deps = Dependencies::default();
-        if !imports::is_parseable(file) || !is_followed(&self.root, file) {
+        if !is_followed(&self.root, file) || self.links.is_foreign(&self.root, file) {
             return deps;
         }
         if self.source.symlink_metadata(file).is_ok_and(|m| m.is_symlink()) {
@@ -342,8 +357,30 @@ impl<'c, S: Source> Walker<'c, S> {
             {
                 deps.files.push(target);
             }
-            return deps;
+        } else if imports::is_parseable(file) {
+            self.resolve_imports(context, file, &mut deps);
         }
+        if !self.links.is_empty() && !manifest::is_dependency_node(file) {
+            let targets = self.links.of_file(file, || match self.source.read_to_string(file) {
+                Ok(text) => Some(text),
+                Err(err) => {
+                    deps.unknown.push(format!("cannot read source for content link: {err}"));
+                    None
+                }
+            });
+            for target in &targets {
+                self.resolve_target(target, &mut deps);
+            }
+        }
+        for found in [&mut deps.files, &mut deps.linked] {
+            found.retain(|path| path != file);
+            found.sort();
+            found.dedup();
+        }
+        deps
+    }
+
+    fn resolve_imports(&self, context: &Context, file: &Path, deps: &mut Dependencies) {
         let dir = file.parent().unwrap_or(&self.root);
         let local;
         let context = if context.tsconfig.is_none() {
@@ -381,6 +418,13 @@ impl<'c, S: Source> Walker<'c, S> {
                             }
                         }
                     }
+                    // A linked request is accounted for even when nothing is there to resolve.
+                    if let Some(targets) = self.links.of_import(file, request) {
+                        resolved = true;
+                        for target in &targets {
+                            self.resolve_target(target, deps);
+                        }
+                    }
                     if !resolved {
                         deps.unknown.push(format!("unresolved module {request}"));
                     }
@@ -396,15 +440,41 @@ impl<'c, S: Source> Walker<'c, S> {
                     }
                 }
                 Kind::Unknown => deps.unknown.push(request.to_string()),
-                Kind::File => self.resolve_path(file, &tsconfig::normalize(&dir.join(&**request)), &mut deps.files),
+                Kind::File => {
+                    let path = tsconfig::normalize(&dir.join(&**request));
+                    // An inferred ancestor directory is a base for further path building.
+                    if !file.starts_with(&path) {
+                        self.resolve_path(&path, &mut deps.files);
+                    }
+                }
                 Kind::Glob => self.resolve_glob(dir, request, &[], &mut deps.files),
                 Kind::GlobExcept(excluded) => self.resolve_glob(dir, request, excluded, &mut deps.files),
             }
         }
-        deps.files.retain(|path| path != file);
-        deps.files.sort();
-        deps.files.dedup();
-        deps
+    }
+
+    /// The files a link target names in this revision. Outside the repository there is no
+    /// tree to read, so a target there names the changed files it matches.
+    fn resolve_target(&self, target: &Target<'_>, deps: &mut Dependencies) {
+        let prefix = &target.prefix;
+        let candidates = target.changed.or_else(|| self.links.is_foreign(&self.root, prefix).then_some(self.foreign));
+        let matcher = match target.matcher() {
+            Ok(matcher) => matcher,
+            Err(err) => {
+                deps.unknown.push(format!("invalid rendered link glob: {err}"));
+                return;
+            }
+        };
+        let matches = |path: &Path| {
+            path.strip_prefix(prefix).is_ok_and(|rest| matcher.as_ref().is_none_or(|glob| glob.is_match(rest)))
+        };
+        if let Some(files) = candidates {
+            deps.linked.extend(files.iter().filter(|path| matches(path)).cloned());
+        } else if matcher.is_none() {
+            self.resolve_path(prefix, &mut deps.linked);
+        } else if is_followed(&self.root, prefix) {
+            deps.linked.extend(self.source.files_under(prefix).into_iter().filter(|path| matches(path)));
+        }
     }
 
     fn resolve_module(
@@ -442,12 +512,11 @@ impl<'c, S: Source> Walker<'c, S> {
         resolution.is_ok()
     }
 
-    /// A file, or every file below a directory. A directory holding the importing file is a
-    /// base for further path building (`resolve(__dirname, '../..')`), not an asset.
-    fn resolve_path(&self, file: &Path, path: &Path, found: &mut Vec<PathBuf>) {
+    /// A file, or every file below a directory.
+    fn resolve_path(&self, path: &Path, found: &mut Vec<PathBuf>) {
         match self.source.metadata(path) {
             Ok(metadata) if metadata.is_file() => found.push(path.to_path_buf()),
-            Ok(metadata) if metadata.is_dir() && is_followed(&self.root, path) && !file.starts_with(path) => {
+            Ok(metadata) if metadata.is_dir() && is_followed(&self.root, path) => {
                 found.extend(self.source.files_under(path));
             }
             _ => {}

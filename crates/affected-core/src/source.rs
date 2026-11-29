@@ -65,7 +65,7 @@ impl Source for Disk {
                     if entry.file_name() != "node_modules" && entry.file_name() != ".git" {
                         pending.push(path);
                     }
-                } else if kind.is_file() {
+                } else if kind.is_file() || (kind.is_symlink() && path.is_file()) {
                     files.push(path);
                 }
             }

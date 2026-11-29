@@ -8,6 +8,7 @@
 mod git;
 mod graph;
 mod imports;
+mod links;
 mod lockfile;
 mod manifest;
 mod mermaid;
@@ -15,10 +16,13 @@ mod source;
 mod tsconfig;
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use git::Git;
 use globset::GlobSet;
-use graph::{Graph, ParseCache, Walker};
+use graph::{Graph, ParseCache, Shared, Walker};
+use links::{Checkout, Links};
+pub use links::{Link, LinkFrom, Repo};
 use oxc_resolver::FileSystem;
 use rayon::prelude::*;
 use source::{Disk, GitTree, Source};
@@ -89,6 +93,10 @@ pub struct Options {
     /// Per-entry globs, relative to `cwd`: a changed file matching one hits that entry.
     /// For inputs no import reveals, such as templates read at runtime.
     pub inputs: Vec<(String, Vec<String>)>,
+    /// Dependencies no import shows: a file matching a link's `from` depends on its `to`.
+    pub links: Vec<Link>,
+    /// Other checkouts, for `<name>:` link targets.
+    pub repos: Vec<Repo>,
 }
 
 impl Options {
@@ -105,6 +113,8 @@ impl Options {
             trace: Vec::new(),
             globals: Vec::new(),
             inputs: Vec::new(),
+            links: Vec::new(),
+            repos: Vec::new(),
         }
     }
 
@@ -149,6 +159,18 @@ impl Options {
         self.inputs.push((entry.into(), globs));
         self
     }
+
+    #[must_use]
+    pub fn link(mut self, link: Link) -> Self {
+        self.links.push(link);
+        self
+    }
+
+    #[must_use]
+    pub fn repo(mut self, repo: Repo) -> Self {
+        self.repos.push(repo);
+        self
+    }
 }
 
 /// The outcome for one entry. Paths are relative to `cwd`, with `/` separators.
@@ -190,6 +212,8 @@ pub struct Report {
 pub enum Error {
     #[error("invalid trace: {0}")]
     Trace(String),
+    #[error("invalid link {index}: {message}")]
+    Link { index: usize, message: String },
     #[error("pass `base` or `changed`")]
     NoChanges,
     #[error("`base` needs a git repository at {0}")]
@@ -254,20 +278,55 @@ pub fn analyze(options: &Options) -> Result<Report, Error> {
             return Err(Error::Trace(format!("invalid edge {} -> {}", edge.from.display(), edge.to.display())));
         }
     }
+    let mut repos = Vec::new();
+    let mut foreign = Vec::new();
+    for repo in &options.repos {
+        let path = absolute(&cwd, &repo.path);
+        let path = dunce::canonicalize(&path).map_err(|source| Error::Io { path, source })?;
+        let mut files: Vec<_> = match (&repo.changed, repo.base.as_ref().or(options.base.as_ref())) {
+            (Some(files), _) => files.iter().map(|file| absolute(&path, file)).collect(),
+            (None, Some(base)) => {
+                let git = Git::discover(&path).ok_or_else(|| Error::NotARepository(path.clone()))?;
+                git.changed_since(&git.merge_base(base)?, options.uncommitted)?
+            }
+            (None, None) => Vec::new(),
+        };
+        files.retain(|file| file.starts_with(&path));
+        if options.changed.is_some() {
+            files.extend(changed.iter().filter(|file| file.starts_with(&path)).cloned());
+        }
+        files.sort();
+        files.dedup();
+        foreign.extend(files.iter().cloned());
+        repos.push(Arc::new(Checkout { name: repo.name.clone(), path, changed: files }));
+    }
+    let links = Links::compile(&options.links, &repos, &cwd)?;
+    // Lockfile and manifest analysis belongs to the primary checkout only.
+    foreign.extend(changed.extract_if(.., |path| links.is_foreign(&root, path)));
+    foreign.sort();
+    foreign.dedup();
+    let scope = Scope { cwd: &cwd, root: &root, links, foreign };
     if !options.uncommitted
         && let (Some(_), Some(git)) = (&fork_point, &git)
     {
         let dirty = git.changed_since("HEAD", true)?;
         let tree = GitTree::load(git, "HEAD", dirty.into_iter().collect())?;
-        return analyze_trees(options, &cwd, &root, &entries, changed, tree, base_tree);
+        return analyze_trees(options, &scope, &entries, changed, tree, base_tree);
     }
-    analyze_trees(options, &cwd, &root, &entries, changed, Disk::new(), base_tree)
+    analyze_trees(options, &scope, &entries, changed, Disk::new(), base_tree)
+}
+
+struct Scope<'a> {
+    cwd: &'a Path,
+    root: &'a Path,
+    links: Links,
+    /// Changed files of the other repositories.
+    foreign: Vec<PathBuf>,
 }
 
 fn analyze_trees(
     options: &Options,
-    cwd: &Path,
-    root: &Path,
+    scope: &Scope<'_>,
     entries: &[(&str, Entry)],
     mut changed: Vec<PathBuf>,
     tree: impl Source,
@@ -277,13 +336,19 @@ fn analyze_trees(
     let base_cache = ParseCache::default();
     // Two committed snapshots can both differ from disk *and* from one another.
     let cache = if options.uncommitted { &head_cache } else { &base_cache };
-    let head = Walker::new(tree, root, options.types, &head_cache, &options.trace, cwd, "head");
-    let base = base_tree.map(|tree| Walker::new(tree, root, options.types, cache, &options.trace, cwd, "base"));
+    let Scope { cwd, root, links, foreign } = scope;
+    let shared = Shared { root, cwd, types: options.types, trace: &options.trace, links, foreign };
+    let head = Walker::new(tree, &head_cache, "head", &shared);
+    let base = base_tree.map(|tree| Walker::new(tree, cache, "base", &shared));
     for (_, entry) in entries {
         ensure_exists(entry, head.source(), base.as_ref().map(Walker::source))?;
     }
     let locks = lockfile::compare(head.source(), base.as_ref().map(Walker::source), &changed);
     changed.extend(graph::changed_dependencies(head.source(), base.as_ref().map(Walker::source), &changed));
+    // Another repository's lockfile and manifests say nothing about what is installed here.
+    changed.extend(foreign.iter().cloned());
+    changed.sort();
+    changed.dedup();
 
     let globals = globs(cwd, &options.globals)?;
     // Entries share the walkers' caches, so running them side by side also spreads the
@@ -393,8 +458,13 @@ fn report(
             if let Some(chain) = graph.chain(path) {
                 let steps: Vec<_> =
                     chain.iter().filter(|p| graph.traced.contains(*p)).map(|p| relative(cwd, p)).collect();
+                let reason = match () {
+                    () if !steps.is_empty() => "trace",
+                    () if chain.iter().any(|p| graph.linked.contains(p)) => "link",
+                    () => "graph",
+                };
                 hits.insert(relative(cwd, path));
-                consider(chain, if steps.is_empty() { "graph" } else { "trace" }, Some(side), steps);
+                consider(chain, reason, Some(side), steps);
             }
         }
         for (node, lock) in &locks.dependencies {

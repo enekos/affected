@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- `links` declare dependencies no import shows: by path (`{ from, to }`, with `<name>` captures and case rewrites such as `<name|snake>`), by module specifier (`{ import, to }`, which also resolves a module that only exists after a build) or by file contents (`{ from, match, to }`). Links are graph edges on both revisions; `why` reports reason `link`.
+- `repos` names other checkouts, and a link target `'<repo>:<glob>'` sees their changed files, so a change in one repository selects the entries of another that import its client package.
+
 - Both CLIs support `--graph mermaid` for a bounded PR impact diagram with revision-labelled chains, strict fallbacks and unmatched changes.
 
 ## [0.2.0] - 2026-11-27
