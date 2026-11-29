@@ -6,10 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-- `links` declare dependencies no import shows: by path (`{ from, to }`, with `<name>` captures and case rewrites such as `<name|snake>`), by module specifier (`{ import, to }`, which also resolves a module that only exists after a build) or by file contents (`{ from, match, to }`). Links are graph edges on both revisions; `why` reports reason `link`.
-- `repos` names other checkouts, and a link target `'<repo>:<glob>'` sees their changed files, so a change in one repository selects the entries of another that import its client package.
+## [0.3.0] - 2026-11-29
 
+- `links` declare dependencies no import shows: by path (`{ from, to }`, with `<name>` captures and case rewrites such as `<name|snake>`), by module specifier (`{ import, to }`, which also resolves a module that only exists after a build) or by file contents (`{ from, match, to }`). Links are graph edges on both revisions; `why` reports reason `link`. Presets `links.snapshots()` and `links.packageSource()`.
+- `repos` names other checkouts, and a link target `'<repo>:<glob>'` sees their changed files, so a change in one repository selects the entries of another that import its client package.
 - Both CLIs support `--graph mermaid` for a bounded PR impact diagram with revision-labelled chains, strict fallbacks and unmatched changes.
+- A tsconfig that extends a file a build generates (`.svelte-kit/tsconfig.json`, `.nuxt/tsconfig.json`) no longer stops relative imports from resolving for file entries: its directory resolves without it and reports the missing config as a diagnostic. As an entry it fails with an error that names the missing file instead of `entry not found`.
+- The links guide has recipes for protobuf-es, codegen configs, file-based routing, auto-imported components, GraphQL `#import`, template partials, translations and unbuilt workspace packages.
 
 ## [0.2.0] - 2026-11-27
 
@@ -48,6 +51,7 @@ First release.
 - CLI `--json`, `--names`, `--github-output`, `--exit-code`, stdin changed lists.
 - Prebuilt binaries for macOS (arm64, x64), Linux (x64, arm64; glibc and musl) and Windows x64.
 
-[Unreleased]: https://github.com/enekos/affected/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/enekos/affected/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/enekos/affected/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/enekos/affected/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/enekos/affected/releases/tag/v0.1.0
