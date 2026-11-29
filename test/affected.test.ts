@@ -163,11 +163,11 @@ test('strict selection and revision-specific trace explanations', async t => {
 
 test('links declare the dependencies no import shows', async t => {
   const { root, write } = repo(t, {
-    'src/job.test.ts': "import { Job } from './generated/JobAd'\nimport '#avro/events'\nrender('offer')",
-    'src/generated/JobAd.ts': 'export const Job = 1',
+    'src/job.test.ts': "import { LineItem } from './generated/LineItem'\nimport '#gen/events'\nrender('offer')",
+    'src/generated/LineItem.ts': 'export const LineItem = 1',
     'src/__snapshots__/job.test.ts.snap': 'exports[`a`] = 1',
-    'proto/job_ad.proto': 'message JobAd {}',
-    'schemas/avro/events/created.avdl': 'record Created {}',
+    'proto/line_item.proto': 'message LineItem {}',
+    'schemas/events/created.json': '{}',
     'emails/offer.ejs': '<b>offer</b>',
     'emails/reject.ejs': '<b>no</b>',
   })
@@ -177,7 +177,7 @@ test('links declare the dependencies no import shows', async t => {
     base: 'main',
     links: [
       { from: 'src/generated/<name>.ts', to: 'proto/<name|snake>.proto' },
-      { import: '#avro/<kind>', to: 'schemas/avro/<kind>/**' },
+      { import: '#gen/<kind>', to: 'schemas/<kind>/**' },
       { from: 'src/**/*.ts', match: /RENDER\('(?<template>\w+)'\)/i, to: 'emails/<template>.ejs' },
       ...links.snapshots(),
     ],
@@ -186,8 +186,8 @@ test('links declare the dependencies no import shows', async t => {
   write({ 'emails/reject.ejs': '<b>sorry</b>' })
   assert.deepEqual(affected(options).hit, [])
   for (const [file, chain] of [
-    ['proto/job_ad.proto', ['src/job.test.ts', 'src/generated/JobAd.ts', 'proto/job_ad.proto']],
-    ['schemas/avro/events/created.avdl', ['src/job.test.ts', 'schemas/avro/events/created.avdl']],
+    ['proto/line_item.proto', ['src/job.test.ts', 'src/generated/LineItem.ts', 'proto/line_item.proto']],
+    ['schemas/events/created.json', ['src/job.test.ts', 'schemas/events/created.json']],
     ['emails/offer.ejs', ['src/job.test.ts', 'emails/offer.ejs']],
     ['src/__snapshots__/job.test.ts.snap', ['src/job.test.ts', 'src/__snapshots__/job.test.ts.snap']],
   ] as const) {
@@ -195,28 +195,28 @@ test('links declare the dependencies no import shows', async t => {
     assert.deepEqual([why.reason, why.chain], ['link', chain])
   }
   // @ts-expect-error the direct API also rejects mixed matchers at runtime
-  assert.throws(() => affected({ ...options, links: [{ from: 'src/**', import: '#avro/*', to: 'schemas/**' }] }), /invalid link 0/)
+  assert.throws(() => affected({ ...options, links: [{ from: 'src/**', import: '#gen/*', to: 'schemas/**' }] }), /invalid link 0/)
   assert.throws(() => affected({ ...options, links: [{ from: 'a/<name>.ts', to: 'b/<nmae>.ts' }] }), /invalid link 0: `<nmae>` is not captured/)
 })
 
 test('a link target in another repo sees that checkout\'s changes', t => {
-  const data = repo(t, { 'proto/job.proto': 'message Job {}', 'README.md': '' })
-  const { root } = repo(t, { 'src/app.ts': "import { Job } from '@acme/data-client/job'" })
+  const api = repo(t, { 'proto/user.proto': 'message User {}', 'README.md': '' })
+  const { root } = repo(t, { 'src/app.ts': "import { User } from '@acme/api-client/user'" })
   const options = {
     cwd: root,
     entries: { app: 'src/app.ts' },
     base: 'main',
-    links: links.packageSource('@acme/data-client', 'data:proto/**'),
-    repos: { data: data.root },
+    links: links.packageSource('@acme/api-client', 'api:proto/**'),
+    repos: { api: api.root },
   }
-  data.write({ 'README.md': 'docs' })
+  api.write({ 'README.md': 'docs' })
   assert.deepEqual(affected(options).hit, [])
-  data.write({ 'proto/job.proto': 'message Job { string id = 1; }' })
+  api.write({ 'proto/user.proto': 'message User { string id = 1; }' })
   const result = affected(options)
   assert.deepEqual(result.hit, ['app'])
-  assert.match(result.why('app')?.at(-1) ?? '', /^\.\.\/.*\/proto\/job\.proto$/)
-  assert.deepEqual(affected({ ...options, repos: { data: { path: data.root, changed: ['README.md'] } } }).hit, [])
-  assert.throws(() => affected({ ...options, repos: {} }), /`data` is not in `repos`/)
+  assert.match(result.why('app')?.at(-1) ?? '', /^\.\.\/.*\/proto\/user\.proto$/)
+  assert.deepEqual(affected({ ...options, repos: { api: { path: api.root, changed: ['README.md'] } } }).hit, [])
+  assert.throws(() => affected({ ...options, repos: {} }), /`api` is not in `repos`/)
 })
 
 test('shadow comparison finds skipped failures and reports incomplete full runs', t => {

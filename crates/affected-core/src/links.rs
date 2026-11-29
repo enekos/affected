@@ -132,8 +132,8 @@ impl Case {
     }
 }
 
-/// Lowercase words of an identifier in any casing: `candidate_export`, `CandidateExport`
-/// and `candidate-export` all give `[candidate, export]`.
+/// Lowercase words of an identifier in any casing: `order_item`, `OrderItem`
+/// and `order-item` all give `[order, item]`.
 fn words(value: &str) -> Vec<String> {
     let mut words = Vec::new();
     for token in value.split(|ch: char| !ch.is_alphanumeric()).filter(|s| !s.is_empty()) {
@@ -494,8 +494,8 @@ mod tests {
         Link::new(from, to.iter().copied())
     }
 
-    fn data() -> Arc<Checkout> {
-        Arc::new(Checkout { name: "d".into(), path: "/data".into(), changed: Vec::new() })
+    fn api() -> Arc<Checkout> {
+        Arc::new(Checkout { name: "api".into(), path: "/api".into(), changed: Vec::new() })
     }
 
     fn targets(links: &[Link], file: &str, text: &str) -> Vec<PathBuf> {
@@ -509,15 +509,13 @@ mod tests {
 
     #[test]
     fn captures_carry_into_the_target_recased() {
-        let links = [link(
-            LinkFrom::Files("server/generated/proto/<**dir>/<name>.ts".into()),
-            &["proto/<dir>/<name|snake>.proto"],
-        )];
+        let links =
+            [link(LinkFrom::Files("src/generated/<**dir>/<name>.ts".into()), &["proto/<dir>/<name|snake>.proto"])];
         assert_eq!(
-            targets(&links, "server/generated/proto/admin/CandidateExport.ts", ""),
-            [Path::new("/repo/proto/admin/candidate_export.proto")]
+            targets(&links, "src/generated/admin/OrderItem.ts", ""),
+            [Path::new("/repo/proto/admin/order_item.proto")]
         );
-        assert_eq!(targets(&links, "server/generated/proto/Actor.ts", ""), [Path::new("/repo/proto/actor.proto")]);
+        assert_eq!(targets(&links, "src/generated/Actor.ts", ""), [Path::new("/repo/proto/actor.proto")]);
         assert!(targets(&links, "server/other/Actor.ts", "").is_empty());
     }
 
@@ -525,21 +523,21 @@ mod tests {
     fn an_empty_leading_capture_keeps_the_target_in_its_checkout() {
         let links = [link(
             LinkFrom::Files("src/<**dir>/<name>.ts".into()),
-            &["<dir>/<name|snake>.proto", "d:<dir>/<name|snake>.proto"],
+            &["<dir>/<name|snake>.proto", "api:<dir>/<name|snake>.proto"],
         )];
-        let compiled = Links::compile(&links, &[data()], Path::new("/repo")).unwrap();
+        let compiled = Links::compile(&links, &[api()], Path::new("/repo")).unwrap();
         let targets = compiled.of_file(Path::new("/repo/src/HTTPServer.ts"), || None);
         assert_eq!(targets[0].prefix, Path::new("/repo/http_server.proto"));
-        assert_eq!(targets[1].prefix, Path::new("/data/http_server.proto"));
+        assert_eq!(targets[1].prefix, Path::new("/api/http_server.proto"));
     }
 
     #[test]
     fn a_target_is_relative_to_cwd_the_importer_or_a_repo() {
         let links = [link(
             LinkFrom::Files("src/<**dir>/<name>.test.ts".into()),
-            &["./__snapshots__/<name>.test.ts.snap", "fixtures/<name>/**", "d:proto/**"],
+            &["./__snapshots__/<name>.test.ts.snap", "fixtures/<name>/**", "api:proto/**"],
         )];
-        let compiled = Links::compile(&links, &[data()], Path::new("/repo")).unwrap();
+        let compiled = Links::compile(&links, &[api()], Path::new("/repo")).unwrap();
         let found = compiled.of_file(Path::new("/repo/src/a/b/x.test.ts"), || None);
         let seen: Vec<_> = found.iter().map(|t| (t.prefix.as_path(), t.glob.as_deref(), t.changed.is_some())).collect();
         assert_eq!(
@@ -547,7 +545,7 @@ mod tests {
             [
                 (Path::new("/repo/src/a/b/__snapshots__/x.test.ts.snap"), None, false),
                 (Path::new("/repo/fixtures/x"), Some("**"), false),
-                (Path::new("/data/proto"), Some("**"), true),
+                (Path::new("/api/proto"), Some("**"), true),
             ]
         );
     }
@@ -560,21 +558,21 @@ mod tests {
         )];
         let text = "<%- include('layout/header') %>\n<%- include(\"layout/footer\") %>";
         assert_eq!(
-            targets(&links, "emails/candidates/login/index.ejs", text),
+            targets(&links, "emails/users/welcome/index.ejs", text),
             [Path::new("/repo/emails/layout/header.ejs"), Path::new("/repo/emails/layout/footer.ejs")]
         );
     }
 
     #[test]
     fn an_import_link_matches_the_request() {
-        let links = [link(LinkFrom::Import("{#,@}avro/<kind>{,/**}".into()), &["schemas/avro/<kind>/**"])];
+        let links = [link(LinkFrom::Import("{#,@}gen/<kind>{,/**}".into()), &["schemas/<kind>/**"])];
         let compiled = Links::compile(&links, &[], Path::new("/repo")).unwrap();
-        let found = compiled.of_import(Path::new("/repo/a.ts"), "#avro/events").unwrap();
+        let found = compiled.of_import(Path::new("/repo/a.ts"), "#gen/events").unwrap();
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].prefix, Path::new("/repo/schemas/avro/events"));
+        assert_eq!(found[0].prefix, Path::new("/repo/schemas/events"));
         assert_eq!(found[0].glob.as_deref(), Some("**"));
-        assert!(compiled.of_import(Path::new("/repo/a.ts"), "@avro/commands/Foo").is_some());
-        assert!(compiled.of_import(Path::new("/repo/a.ts"), "avro").is_none());
+        assert!(compiled.of_import(Path::new("/repo/a.ts"), "@gen/commands/Foo").is_some());
+        assert!(compiled.of_import(Path::new("/repo/a.ts"), "gen").is_none());
     }
 
     #[test]
@@ -591,12 +589,12 @@ mod tests {
     #[test]
     fn words_split_on_case_and_separators() {
         assert_eq!(words("HTTPServer"), ["http", "server"]);
-        assert_eq!(words("CandidateExport"), ["candidate", "export"]);
-        assert_eq!(words("pipeline_applications"), ["pipeline", "applications"]);
+        assert_eq!(words("OrderItem"), ["order", "item"]);
+        assert_eq!(words("line_items"), ["line", "items"]);
         assert_eq!(words("oauth2Token"), ["oauth2", "token"]);
-        assert_eq!(Case::Pascal.apply("candidate_export"), "CandidateExport");
-        assert_eq!(Case::Camel.apply("candidate-export"), "candidateExport");
-        assert_eq!(Case::Kebab.apply("CandidateExport"), "candidate-export");
+        assert_eq!(Case::Pascal.apply("order_item"), "OrderItem");
+        assert_eq!(Case::Camel.apply("order-item"), "orderItem");
+        assert_eq!(Case::Kebab.apply("OrderItem"), "order-item");
     }
 
     #[test]

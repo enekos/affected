@@ -93,9 +93,9 @@ struct Mode {
     types: bool,
 }
 
-fn resolve_options(root: &Path, tsconfig: Option<&Path>, custom_conditions: &[String], mode: Mode) -> ResolveOptions {
+fn resolve_options(root: &Path, context: &Context, mode: Mode) -> ResolveOptions {
     let owned = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
-    let mut condition_names = custom_conditions.to_vec();
+    let mut condition_names = context.conditions.clone();
     condition_names.extend(owned(&[if mode.require { "require" } else { "import" }, "node", "default"]));
     if mode.types {
         condition_names.push("types".to_owned());
@@ -104,13 +104,14 @@ fn resolve_options(root: &Path, tsconfig: Option<&Path>, custom_conditions: &[St
     let main_fields = if mode.types { ["types", "typings"].into_iter().chain(runtime).collect() } else { runtime };
     let mut options = ResolveOptions {
         cwd: Some(root.to_path_buf()),
-        tsconfig: Some(match tsconfig {
-            Some(config_file) => TsconfigDiscovery::Manual(TsconfigOptions {
-                config_file: config_file.to_path_buf(),
+        tsconfig: match &context.tsconfig {
+            _ if context.unreadable_tsconfig => None,
+            Some(config_file) => Some(TsconfigDiscovery::Manual(TsconfigOptions {
+                config_file: config_file.clone(),
                 references: TsconfigReferences::Auto,
-            }),
-            None => TsconfigDiscovery::Auto,
-        }),
+            })),
+            None => Some(TsconfigDiscovery::Auto),
+        },
         condition_names,
         extensions: EXTENSIONS.iter().filter(|s| mode.types || **s != ".d.ts").map(|s| (*s).into()).collect(),
         extension_alias: vec![
@@ -156,6 +157,9 @@ fn package_name(request: &str) -> Option<&str> {
 struct Context {
     tsconfig: Option<PathBuf>,
     conditions: Vec<String>,
+    /// The nearest tsconfig does not load (say it extends a file a build generates), so
+    /// relative imports resolve without it rather than not at all.
+    unreadable_tsconfig: bool,
 }
 
 /// A file under one resolution context.
@@ -236,7 +240,7 @@ impl<'c, S: Source> Walker<'c, S> {
         let resolver = resolvers.entry((context.clone(), mode)).or_insert_with(|| {
             Arc::new(ResolverGeneric::new_with_file_system(
                 self.source.clone(),
-                resolve_options(&self.root, context.tsconfig.as_deref(), &context.conditions, mode),
+                resolve_options(&self.root, context, mode),
             ))
         });
         Arc::clone(resolver)
@@ -253,7 +257,11 @@ impl<'c, S: Source> Walker<'c, S> {
                     return Ok(graph);
                 }
                 for project in tsconfig::load_projects(&self.source, path)? {
-                    let context = Arc::new(Context { tsconfig: Some(project.path), conditions: project.conditions });
+                    let context = Arc::new(Context {
+                        tsconfig: Some(project.path),
+                        conditions: project.conditions,
+                        unreadable_tsconfig: false,
+                    });
                     for file in project.configs.into_iter().chain(project.roots) {
                         if let Some(id) = graph.insert(file, None) {
                             frontier.push((id, Arc::clone(&context)));
@@ -262,7 +270,7 @@ impl<'c, S: Source> Walker<'c, S> {
                 }
             }
             Entry::Files(files) => {
-                let context = Arc::new(Context { tsconfig: None, conditions: Vec::new() });
+                let context = Arc::new(Context { tsconfig: None, conditions: Vec::new(), unreadable_tsconfig: false });
                 for file in files.iter().filter(|file| self.source.metadata(file).is_ok()) {
                     if let Some(id) = graph.insert(file.clone(), None) {
                         frontier.push((id, Arc::clone(&context)));
@@ -387,7 +395,11 @@ impl<'c, S: Source> Walker<'c, S> {
             let config = self.file_config(dir);
             deps.files.extend(config.paths.iter().cloned());
             deps.unknown.extend(config.error.iter().cloned());
-            local = Context { tsconfig: config.paths.first().cloned(), conditions: config.conditions.clone() };
+            local = Context {
+                tsconfig: config.paths.first().cloned(),
+                conditions: config.conditions.clone(),
+                unreadable_tsconfig: config.error.is_some(),
+            };
             &local
         } else {
             context

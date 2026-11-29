@@ -51,7 +51,7 @@ export const links = {
   snapshots(dir = '__snapshots__'): Link[] {
     return [{ from: '**/<file>', to: `./${dir}/<file>.snap` }]
   },
-  /** Importing `name` (or a subpath) depends on its source: `links.packageSource('@acme/data-client', 'data:proto/**')`. */
+  /** Importing `name` (or a subpath) depends on its source: `links.packageSource('@acme/api-client', 'api:proto/**')`. */
   packageSource(name: string, to: Targets): Link[] {
     return [{ import: `${name}{,/**}`, to }]
   },

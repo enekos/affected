@@ -50,13 +50,16 @@ Goal: a repo with Vitest or Jest goes from zero to selective tests in one copy-p
 - [x] **Standalone binary.** Release assets for static Linux, macOS and Windows, `cargo binstall --git` metadata and a Homebrew formula template (the tap and a crates.io name are open), so Bun,
       Deno and non-Node CI images work. Settle the crate name first (`affected-core` is taken).
 
-Ship check: on date-fns, Nano ID and one JOIN repo, the README's two-line CI snippet works unedited.
+Ship check: on date-fns, Nano ID and one large private monorepo, the README's two-line CI snippet works unedited.
 
 ## 0.3 — prove it on the user's repo
 
 Goal: before skipping a single test, the user sees "over the last N runs, selection would have saved X
 minutes and missed 0 failures".
 
+- [x] **Links and repos** (0.3.0). Declared dependencies no import shows (generated code, virtual
+      modules, templates named in strings, another repository's changes), checked against protobuf-es,
+      SvelteKit, Vue, GraphQL codegen and tsup projects.
 - [ ] **Shadow by default in the Action.** `mode: shadow` runs the full suite, records what affected would
       have picked, and compares it with the runner's JSON report. Switching to `mode: select` is one line.
 - [ ] **PR comment: blast radius.** Hit entries, the shortest chain per entry, uncertain entries with
@@ -74,7 +77,7 @@ minutes and missed 0 failures".
       `jest --findRelatedTests`, Nx and Turbo on recall against the tests that actually failed and on time
       saved. Publish it on the docs site. It doubles as the regression suite: every miss is a bug report.
 - [ ] **Explain.** `--explain <entry>` shows every chain, not only the shortest, and `--graph
-      dot|mermaid|json` exports the graph.
+      dot|json` exports the graph (`--graph mermaid` shipped in 0.3.0).
 
 ## 0.4 — agents and editors
 
@@ -132,6 +135,8 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
 - [ ] Blobless clones (`filter: blob:none`): prefetch the base blobs in one batch.
 - [ ] Resolve workspaces from the base revision's `pnpm-workspace.yaml` / `workspaces`, not from head's
       `node_modules`.
+- [ ] A workspace package before `install`, or whose `main` points at an unbuilt `dist/`, is a leaf even under
+      `--strict`; follow it to its source from the workspace globs (a `packageSource` link is the workaround).
 - [ ] Bundler aliases outside tsconfig (`vite.config`, webpack `resolve.alias`), read statically.
 - [ ] `compilerOptions.types` and ambient `.d.ts` files as inputs of every root.
 - [ ] CSS `@import`/`url()`, Sass `@use`, GraphQL `#import`, HTML `<script src>`. Declarable today with a
