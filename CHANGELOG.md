@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Pull requests report new Semgrep Rust findings in GitHub Actions. Changes to the scan workflow and pushes to `main` run a full scan.
+
 ## [0.3.0] - 2026-11-29
 
 - `links` declare dependencies no import shows: by path (`{ from, to }`, with `<name>` captures and case rewrites such as `<name|snake>`), by module specifier (`{ import, to }`, which also resolves a module that only exists after a build) or by file contents (`{ from, match, to }`). Links are graph edges on both revisions; `why` reports reason `link`. Presets `links.snapshots()` and `links.packageSource()`.
