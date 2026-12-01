@@ -9,11 +9,15 @@ import { affected, compareShadow, detectBase, expandGlobs, isGlob, shadowPlan, t
 import { loadConfig, type AffectedConfig, type Runner } from './config.ts'
 import { detectRunner, discoverTests, testEntries } from './tests.ts'
 import { APP_ENTRY, selectThroughApp, withApp } from './app.ts'
+import { blobsAt, diffBase, mergeObservations, parseObserved } from './observed.ts'
 import { FORMATS, firstRoot, githubOutput, githubSummary, render, selectedPaths, substitute, type Format } from './select.ts'
 
 const usage = `Usage:
   affected [options]                  Which entries does the diff reach?
   affected tests [options]            Which test files does it reach? The project’s runner lists them.
+  affected observations <dir> [--out <file>]
+                                      Merge what the @enekos/affected/playwright fixture recorded
+                                      into observed edges for --observed
   affected [tests] [options] -- <command…>
                                       Run <command> with the selection: {files} and {names}
                                       expand to it, and the files go last without either. An
@@ -39,6 +43,7 @@ Diff:
   --strict                    Select entries with incomplete analysis (default with tests and commands)
   --no-strict                 Do not select entries with incomplete analysis
   --trace <file>              Read traced edges [{from,to,revision?}] from JSON
+  --observed <file>           With Playwright tests: narrow app changes to the specs that loaded them
 
 Output:
   --graph mermaid             Print a fenced PR impact diagram (also included with --github-summary)
@@ -149,7 +154,16 @@ function ordered(result: Affected): { first: string[]; rest: string[] } {
 
 let suiteResult = (result: Affected) => result
 
+function observations(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { out: { type: 'string', short: 'o' } } })
+  if (positionals.length !== 1) fail('expected affected observations <dir> [--out <file>]')
+  const edges = JSON.stringify(mergeObservations(positionals[0] as string)) + '\n'
+  if (values.out) writeAtomic(values.out, edges)
+  else process.stdout.write(edges)
+}
+
 async function main(argv: string[]) {
+  if (argv[0] === 'observations') return observations(argv.slice(1))
   const separator = argv.indexOf('--')
   const command = separator === -1 ? undefined : argv.slice(separator + 1)
   const args = separator === -1 ? argv : argv.slice(0, separator)
@@ -171,6 +185,7 @@ async function main(argv: string[]) {
       strict: { type: 'boolean' },
       'no-strict': { type: 'boolean' },
       trace: { type: 'string' },
+      observed: { type: 'string' },
       'shadow-out': { type: 'string' },
       'compare-shadow': { type: 'string' },
       results: { type: 'string' },
@@ -249,9 +264,13 @@ async function main(argv: string[]) {
   }
   if (!Object.keys(entries).length) fail('pass at least one --entry, or add entries to affected.config')
 
+  if (values.observed && !suite?.e2e) fail('--observed needs Playwright end-to-end discovery: affected tests --runner playwright')
   if (suite) {
     const discovered = suite
-    suiteResult = result => selectThroughApp(result, discovered)
+    const observed = values.observed ? parseObserved(json(values.observed)) : undefined
+    suiteResult = result => selectThroughApp(result, discovered, observed ? {
+      observed, baseBlobs: blobsAt(diffBase(base === 'auto' ? detectBase() : base), result.changed),
+    } : {})
   }
   const wantsList = command?.includes('{test-list}')
   if (wantsList && (suite?.runner !== 'playwright' || command?.some(arg => arg === '{files}' || arg === '{names}'))) {

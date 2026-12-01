@@ -91,6 +91,47 @@ one that reaches it through another file is treated as end-to-end, which only se
 Glob entries with `--format playwright` get no app and print a warning: use discovery, or add the app
 with `--global`/`--input`.
 
+### Narrow app changes with observed edges
+
+"Every spec" is correct but coarse. A full run can record which files each spec's pages actually load,
+and later runs select only those specs. Wrap your `test` once:
+
+```ts
+// e2e/fixtures.ts
+import { test as base } from '@playwright/test'
+import { observe } from '@enekos/affected/playwright'
+export const test = observe(base)
+export { expect } from '@playwright/test'
+```
+
+The fixture does nothing unless `AFFECTED_OBSERVE_DIR` is set. In a nightly or `main` full run:
+
+```sh
+AFFECTED_OBSERVE_DIR="$RUNNER_TEMP/observed" pnpm exec playwright test
+npx affected observations "$RUNNER_TEMP/observed" --out observed.json   # keep as a CI artifact or cache
+```
+
+and on pull requests:
+
+```sh
+npx affected tests --runner playwright --observed observed.json -- playwright test --test-list {test-list}
+```
+
+On Chromium the fixture records script and stylesheet coverage and follows source maps back to source
+files, so bundled builds work when they ship maps. Every browser records same-origin responses (HTML,
+images, JSON) that map to repository files, including `public/`. A changed file selects the specs that
+loaded it, with reason `observed`. Every spec is still selected when:
+
+- a changed file was never observed (server code, a page no spec visits, a file the dev server serves
+  from another root), or its blob differs from the observed one (it changed since the observed run, or
+  is new), since it may now reach pages it did not reach then;
+- a spec has no observation (added since the observed run);
+- the app's analysis is incomplete under `--strict`.
+
+Observed edges describe pages, not data: a spec whose behaviour depends on a file only through an API
+or a feature flag sees that file as server code, which selects everything. Refresh `observed.json`
+from every full run; old records stop narrowing as files change, so they never select less.
+
 Runtime analysis across a git base can narrow a change to an exported function, class or literal through a barrel of re-exports. Both revisions must preserve the exports and module initialization. A side-effect import, namespace consumer or uncertain change keeps the broader selection. The file inventory still lists all reachable modules.
 
 ## Verify selection while running the full suite

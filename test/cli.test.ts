@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -451,4 +452,74 @@ test('--order runs the selection first and then the rest, skipping nothing', t =
   assert.equal(failing.status, 3)
   assert.equal(readFileSync(log, 'utf8'), 'xx', 'the rest still runs after a failing selection')
   assert.equal(run(['-e', 'src/*.test.ts', '-b', 'main', '--order']).status, 2)
+})
+
+const browserChannel = (() => {
+  const { chromium } = createRequire(import.meta.url)('@playwright/test') as typeof import('@playwright/test')
+  if (existsSync(chromium.executablePath())) return undefined
+  const chrome = process.platform === 'darwin' ? '/Applications/Google Chrome.app' : process.platform === 'linux' ? '/usr/bin/google-chrome' : ''
+  return chrome && existsSync(chrome) ? 'chrome' : null
+})()
+
+test('observed edges narrow an app change to the specs that loaded it', { skip: browserChannel === null && 'no Chromium or Chrome installed' }, async t => {
+  const bundleMap = Buffer.from(JSON.stringify({ version: 3, sources: ['../src/c.js'], mappings: '' })).toString('base64')
+  const html = (script: string) => `<!doctype html><script type="module" src="${script}"></script>`
+  const pageSpec = (page: string) => `const { test, expect } = require('./fixtures'); test('${page}', async ({ page }) => { await page.goto('/${page}.html'); await expect(page.locator('body')).toHaveAttribute('data-ready', '1') })`
+  const { root, write, run } = repo(t, {
+    'package.json': '{"devDependencies":{"@playwright/test":"*"}}',
+    '.gitignore': 'node_modules/\ntest-results/\nobserved/\n',
+    'playwright.config.cjs': `module.exports = { testDir: './e2e', workers: 1,
+      use: { baseURL: 'http://127.0.0.1:4179'${browserChannel ? `, channel: '${browserChannel}'` : ''} },
+      webServer: { command: 'node server.cjs', url: 'http://127.0.0.1:4179/a.html', reuseExistingServer: false } }`,
+    'server.cjs': `const { createServer } = require('node:http'); const { readFile } = require('node:fs/promises'); const { join, extname } = require('node:path')
+      createServer(async (req, res) => { try { const body = await readFile(join(__dirname, 'public', req.url === '/' ? 'a.html' : req.url.split('?')[0]))
+        res.writeHead(200, { 'content-type': extname(req.url) === '.html' ? 'text/html' : 'text/javascript' }); res.end(body) } catch { res.writeHead(404); res.end() } }).listen(4179, '127.0.0.1')`,
+    'public/a.html': html('/src/a.js'),
+    'public/b.html': html('/src/b.js'),
+    'public/c.html': html('/dist/bundle.js'),
+    'public/src/a.js': "import { mark } from './shared.js'; mark()",
+    'public/src/b.js': "document.body.dataset.ready = '1'",
+    'public/src/shared.js': "export const mark = () => { document.body.dataset.ready = '1' }",
+    'public/dist/bundle.js': `document.body.dataset.ready = '1'\n//# sourceMappingURL=data:application/json;base64,${bundleMap}`,
+    'public/src/c.js': '// bundled into dist/bundle.js',
+    'e2e/fixtures.js': `const base = require('@playwright/test'); const { observe } = require(${JSON.stringify(fileURLToPath(new URL('../src/playwright.ts', import.meta.url)))}); module.exports = { ...base, test: observe(base.test) }`,
+    'e2e/a.spec.js': pageSpec('a'),
+    'e2e/b.spec.js': pageSpec('b'),
+    'e2e/c.spec.js': pageSpec('c'),
+  })
+  const bin = await linkPlaywright(root)
+  const observedRun = spawnSync(process.execPath, [bin, 'test', '--reporter=line'], { cwd: root, encoding: 'utf8',
+    env: { ...process.env, AFFECTED_OBSERVE_DIR: join(root, 'observed') } })
+  assert.equal(observedRun.status, 0, observedRun.stdout + observedRun.stderr)
+  const merged = run(['observations', 'observed', '--out', 'edges.json'])
+  assert.equal(merged.status, 0, merged.stderr)
+  const edges = JSON.parse(readFileSync(join(root, 'edges.json'), 'utf8'))
+  assert.deepEqual(edges.specs['[] › a.spec.js'], ['public/a.html', 'public/src/a.js', 'public/src/shared.js'])
+  assert.ok(edges.specs['[] › c.spec.js'].includes('public/src/c.js'), 'source-map sources count as loaded')
+  write({ 'edges.json': readFileSync(join(root, 'edges.json'), 'utf8') })
+
+  const names = (...files: string[]) => {
+    const result = run(['tests', '--observed', 'edges.json', '--names', ...files.flatMap(file => ['-c', file])])
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim().split('\n').filter(Boolean)
+  }
+  const all = ['[] › a.spec.js', '[] › b.spec.js', '[] › c.spec.js']
+  assert.deepEqual(names('public/src/shared.js'), ['[] › a.spec.js'])
+  assert.deepEqual(names('public/src/c.js'), ['[] › c.spec.js'])
+  assert.deepEqual(names('public/src/b.js', 'public/src/a.js'), ['[] › a.spec.js', '[] › b.spec.js'])
+  assert.deepEqual(names('server.cjs'), all, 'never observed: server code')
+  write({ 'public/src/new.js': '' })
+  assert.deepEqual(names('public/src/new.js'), all, 'a new file has no observation')
+  const json = JSON.parse(run(['tests', '--observed', 'edges.json', '-c', 'public/src/shared.js', '--json']).stdout)
+  assert.deepEqual(json.entries[0].chain, ['e2e/a.spec.js', 'public/src/shared.js'])
+  assert.equal(json.entries[0].reason, 'observed')
+
+  // A file that changed after the observed run may have new consumers: select everything.
+  execFileSync('git', ['-C', root, 'add', '-A'], { stdio: 'pipe' })
+  execFileSync('git', ['-C', root, 'commit', '-qm', 'later'], { stdio: 'pipe' })
+  write({ 'public/src/shared.js': "export const mark = () => { document.body.dataset.ready = '1' } // later" })
+  execFileSync('git', ['-C', root, 'commit', '-qam', 'shared changed after observation'], { stdio: 'pipe' })
+  write({ 'public/src/shared.js': "export const mark = () => { document.body.dataset.ready = '1' } // again" })
+  assert.deepEqual(names('public/src/shared.js'), all)
+  assert.equal(run(['-e', 'e2e/*.spec.js', '--observed', 'edges.json', '-c', 'x']).status, 2)
 })

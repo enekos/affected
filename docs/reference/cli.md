@@ -9,6 +9,7 @@ nav_order: 2
 ```
 affected [options]                         which entries does the diff reach?
 affected tests [options]                   which test files? Vitest, Jest or Playwright lists them
+affected observations <dir> [--out <file>]  merge what the @enekos/affected/playwright fixture recorded
 affected [tests] [options] -- <command…>   run <command> with the selection
 ```
 
@@ -32,6 +33,7 @@ fails, the command runs on everything. Its exit code becomes affected's.
 | `--strict` / `--no-strict` | Select entries with unresolved dependencies on a nonempty diff. On by default with `tests` and with a command. |
 | `--config <file>` | Read entries, globals and defaults. Defaults to `affected.config.{ts,mts,js,mjs,json}` in the working directory (JSON only in the standalone binary). |
 | `--no-config` | Ignore the config file. |
+| `--observed <file>` | With Playwright end-to-end discovery: narrow an app change to the specs that loaded the changed file in an observed full run. Unobserved or since-changed files still select every spec. |
 | `--trace <file>` | Load a JSON array of dependency edges with `from`, `to` and optional `revision` (`head` or `base`). Paths are relative to the working directory. |
 | `--shadow-out <file>` | Save the proposed test selection. Use the test file as the first root of each entry. |
 | `--compare-shadow <plan> --results <runner.json>` | Compare against a full Vitest, Jest or Playwright (`--reporter=json`) JSON report. A plan from Playwright discovery matches by project and file and lists flaky specs separately. Exit 1 for missed failures or missing candidate results, 2 for invalid input, and 0 for agreement. |

@@ -10,6 +10,7 @@ export { compareShadow, shadowPlan, type ShadowPlan } from './shadow.ts'
 export { defineConfig, findConfig, loadConfig, parseConfig, type AffectedConfig, type Runner } from './config.ts'
 export { detectRunner, discoverTests, testEntries, type DiscoverOptions, type TestFile, type TestSuite } from './tests.ts'
 export { APP_ENTRY, selectThroughApp, withApp } from './app.ts'
+export { blobsAt, diffBase, mergeObservations, parseObserved, type ObservedEdges } from './observed.ts'
 export { FORMATS, firstRoot, githubOutput, githubSummary, render, runnerArgs, selectedPaths, substitute, type Format } from './select.ts'
 
 export interface TraceEdge {

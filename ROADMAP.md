@@ -102,10 +102,11 @@ The same graph decides more than which unit tests to run. Each item brings a new
 - [ ] **Stories (open TurboSnap).** Each Storybook story file is an entry; output the affected stories for
       Chromatic, Lost Pixel, Playwright CT or Loki. Chromatic charges for this, and nothing open does it at
       file precision for every bundler.
-- [ ] **E2E through observed edges.** Unit tests import app code; Playwright specs don't. Learn
-      spec-to-source edges from V8 coverage of a nightly full run, store them as traced edges (the format
-      already on main), and select specs from them. Expire learned edges per file blob, and run everything
-      for files with no observation.
+- [x] **E2E through observed edges.** Unit tests import app code; Playwright specs don't. The
+      `observe` fixture learns spec-to-source edges from Chromium coverage of a full run; `--observed`
+      selects specs from them, expires each edge by file blob, and runs everything for files with no
+      observation. (A separate file rather than `--trace` edges, which carry no blob and would add each
+      observed file's whole import closure.)
 - [ ] **Deploy selection.** Entries per service or worker (`bin`, Dockerfile `COPY` inputs, serverless
       handlers), with `--format matrix` for "deploy only what changed". Pairs with preview environments.
 - [ ] **LLM eval selection.** Where this tool started: prompt catalogs, tool schemas and fixtures as
