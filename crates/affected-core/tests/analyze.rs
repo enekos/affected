@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use affected_core::{Entry, EntryReport, Options, analyze, expand};
+use affected_core::{Entry, EntryReport, Link, LinkFrom, Options, Repo as Checkout, analyze, expand};
 use tempfile::TempDir;
 
 struct Repo {
@@ -13,7 +13,11 @@ struct Repo {
 
 impl Repo {
     fn new(files: &[(&str, &str)]) -> Self {
-        let repo = Self { dir: tempfile::tempdir().unwrap() };
+        Self::init(tempfile::tempdir().unwrap(), files)
+    }
+
+    fn init(dir: TempDir, files: &[(&str, &str)]) -> Self {
+        let repo = Self { dir };
         repo.git(&["init", "-q", "-b", "main"]);
         repo.git(&["config", "user.email", "test@localhost"]);
         repo.git(&["config", "user.name", "Test"]);
@@ -237,6 +241,25 @@ fn reports_missing_inputs() {
     assert!(matches!(analyze(&missing), Err(affected_core::Error::EntryNotFound(_))));
     let no_changes = Options::new(repo.path()).entry("app", Entry::Files(vec!["index.ts".into()]));
     assert!(matches!(analyze(&no_changes), Err(affected_core::Error::NoChanges)));
+}
+
+#[test]
+fn a_tsconfig_extending_generated_config_still_resolves_relative_imports() {
+    let repo = Repo::new(&[
+        ("tsconfig.json", r#"{ "extends": "./.svelte-kit/tsconfig.json" }"#),
+        ("src/routes/page.ts", "import { a } from '../gen/a_pb';"),
+        ("src/gen/a_pb.ts", "export const a = 1;"),
+    ]);
+    repo.branch("change");
+    repo.write(&[("src/gen/a_pb.ts", "export const a = 2;")]);
+    let files = Options::new(repo.path()).entry("page", Entry::Files(vec!["src/routes/page.ts".into()])).base("main");
+    let report = analyze(&files).unwrap();
+    assert_eq!(report.entries[0].chain, ["src/routes/page.ts", "src/gen/a_pb.ts"]);
+    assert!(report.entries[0].diagnostics.iter().any(|d| d.expression.contains("svelte-kit sync")));
+
+    let project = Options::new(repo.path()).entry("app", config("tsconfig.json")).base("main");
+    let error = analyze(&project).unwrap_err();
+    assert!(matches!(error, affected_core::Error::MissingExtends { .. }), "{error}");
 }
 
 #[test]
@@ -678,4 +701,221 @@ fn runtime_bindings_union_revisions_and_widen_when_typescript_could_start_loadin
     assert!(!report.entries[1].selected);
     repo.write(&[("page.ts", "import { activate } from './plugin'; export function page() { activate(); }")]);
     assert!(analyze(&options).unwrap().entries.iter().all(|e| e.selected));
+}
+
+fn linked(repo: &Repo, links: &[Link]) -> EntryReport {
+    let options = Options::new(repo.path()).entry("app", Entry::Files(vec!["src/app.ts".into()])).base("main");
+    let options = links.iter().cloned().fold(options, Options::link);
+    analyze(&options).unwrap().entries.remove(0)
+}
+
+#[test]
+fn generated_code_depends_on_the_schema_a_link_names() {
+    let repo = Repo::new(&[
+        ("src/app.ts", "import './generated/proto/OrderItem';"),
+        ("src/generated/proto/OrderItem.ts", "export const a = 1;"),
+        ("proto/order_item.proto", "message A {}"),
+        ("proto/other.proto", "message B {}"),
+    ]);
+    let links = [Link::new(LinkFrom::Files("src/generated/proto/<name>.ts".into()), ["proto/<name|snake>.proto"])];
+    repo.branch("change");
+    repo.write(&[("proto/other.proto", "message B { string b = 1; }")]);
+    assert!(!linked(&repo, &links).is_hit());
+
+    repo.write(&[("proto/order_item.proto", "message A { string a = 1; }")]);
+    let report = linked(&repo, &links);
+    assert_eq!(report.chain, ["src/app.ts", "src/generated/proto/OrderItem.ts", "proto/order_item.proto"]);
+    assert_eq!(report.reason.as_deref(), Some("link"));
+    assert!(!linked(&repo, &[]).is_hit());
+}
+
+#[test]
+fn a_linked_import_needs_no_file_behind_it() {
+    let repo = Repo::new(&[
+        ("src/app.ts", "import { Created } from '#gen/events';"),
+        ("schemas/events/created.json", "{}"),
+        ("schemas/commands/create.avdl", "record Create {}"),
+    ]);
+    let links = [Link::new(LinkFrom::Import("#gen/<kind>".into()), ["schemas/<kind>/**"])];
+    assert_eq!(linked(&repo, &[]).diagnostics.len(), 2, "unresolved on both revisions");
+    repo.branch("change");
+    repo.write(&[("schemas/commands/create.avdl", "record Create { string id; }")]);
+    let report = linked(&repo, &links);
+    assert!(!report.is_hit());
+    assert!(report.diagnostics.is_empty());
+
+    repo.write(&[("schemas/events/created.avdl", "record Created { string id; }")]);
+    assert_eq!(linked(&repo, &links).hits, ["schemas/events/created.avdl"]);
+}
+
+#[test]
+fn content_links_follow_names_through_files_that_are_not_code() {
+    let repo = Repo::new(&[
+        ("src/app.ts", "export const path = template('users/welcome');"),
+        ("emails/users/welcome/index.ejs", "<%- include('../../layout/header') %>"),
+        ("emails/layout/header.ejs", "<h1>Acme</h1>"),
+        ("emails/layout/footer.ejs", "<p>bye</p>"),
+    ]);
+    let links = [
+        Link::new(
+            LinkFrom::Content { files: "src/**/*.ts".into(), pattern: r"template\('([^']+)'\)".into() },
+            ["emails/$1/index.ejs"],
+        ),
+        Link::new(
+            LinkFrom::Content { files: "emails/**/*.ejs".into(), pattern: r"include\('(?<partial>[^']+)'\)".into() },
+            ["./<partial>.ejs"],
+        ),
+    ];
+    repo.branch("change");
+    repo.write(&[("emails/layout/footer.ejs", "<p>goodbye</p>")]);
+    assert!(!linked(&repo, &links).is_hit());
+
+    repo.write(&[("emails/layout/header.ejs", "<h1>Acme Inc.</h1>")]);
+    let report = linked(&repo, &links);
+    assert_eq!(report.chain, ["src/app.ts", "emails/users/welcome/index.ejs", "emails/layout/header.ejs"]);
+
+    repo.commit("header");
+    repo.remove("emails/users/welcome/index.ejs");
+    assert_eq!(linked(&repo, &links).revision.as_deref(), Some("base"));
+}
+
+#[test]
+fn a_link_reaches_the_changes_of_another_repository() {
+    let api = Repo::new(&[("proto/user.proto", "message User {}"), ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n")]);
+    let repo = Repo::new(&[("src/app.ts", "import { User } from '@acme/api-client';")]);
+    let options = Options::new(repo.path())
+        .entry("app", Entry::Files(vec!["src/app.ts".into()]))
+        .base("main")
+        .link(Link::new(LinkFrom::Import("@acme/api-client{,/**}".into()), ["api:proto/**"]))
+        .repo(Checkout::new("api", api.path()));
+    let run = |options: &Options| analyze(options).unwrap();
+
+    api.branch("change");
+    api.write(&[("pnpm-lock.yaml", "lockfileVersion: '9.1'\n"), ("README.md", "api")]);
+    let report = run(&options);
+    assert!(!report.entries[0].is_hit());
+    assert_eq!(report.changed.len(), 2);
+
+    api.write(&[("proto/user.proto", "message User { string id = 1; }")]);
+    let report = run(&options);
+    let entry = &report.entries[0];
+    assert_eq!(entry.reason.as_deref(), Some("link"));
+    assert_eq!(entry.chain.len(), 2);
+    assert!(entry.hits[0].starts_with("../") && entry.hits[0].ends_with("/proto/user.proto"), "{:?}", entry.hits);
+
+    let mut explicit = options.clone();
+    explicit.repos[0].changed = Some(vec!["README.md".into()]);
+    assert!(!run(&explicit).entries[0].is_hit());
+    explicit.repos[0].changed = Some(vec!["proto/user.proto".into()]);
+    assert!(run(&explicit).entries[0].is_hit());
+
+    let mut unknown = options.clone();
+    unknown.repos[0].base = Some("no-such-branch".into());
+    assert!(analyze(&unknown).is_err());
+}
+
+#[test]
+fn a_nested_checkout_uses_its_own_changes_and_stays_a_leaf() {
+    let repo = Repo::new(&[("src/app.ts", "import '#client';"), (".gitignore", "vendor/\n")]);
+    fs::create_dir(repo.path().join("vendor")).unwrap();
+    let vendored = Repo::init(
+        tempfile::tempdir_in(repo.path().join("vendor")).unwrap(),
+        &[("schema.ts", "import './detail';"), ("detail.ts", "export {};")],
+    );
+    let mut options = Options::new(repo.path())
+        .entry("app", Entry::Files(vec!["src/app.ts".into()]))
+        .base("main")
+        .repo(Checkout::new("d", vendored.path()))
+        .link(Link::new(LinkFrom::Import("#client".into()), ["d:schema.*"]));
+    options.strict = true;
+    vendored.branch("feature");
+    vendored.write(&[("schema.ts", "import './detail';\nexport {};")]);
+    vendored.commit("edit the schema");
+    let committed = options.clone().uncommitted(false);
+    for opts in [&committed, &options] {
+        let report = analyze(opts).unwrap();
+        assert_eq!(report.entries[0].hits, report.changed);
+        assert_eq!(report.entries[0].reason.as_deref(), Some("link"));
+        assert!(!report.entries[0].files.iter().any(|file| file.ends_with("/detail.ts")));
+    }
+    vendored.remove("schema.ts");
+    let report = analyze(&options).unwrap();
+    assert_eq!(report.changed.len(), 1);
+    assert_eq!(report.entries[0].hits, report.changed);
+
+    let nested = vendored.path().strip_prefix(repo.path()).unwrap();
+    let mut explicit = options.clone().changed(vec![nested.join("schema.ts")]);
+    explicit.repos[0].changed = Some(Vec::new());
+    let report = analyze(&explicit).unwrap();
+    assert_eq!(report.entries[0].reason.as_deref(), Some("link"));
+
+    let mut by_path = options.changed(vec![nested.join("pnpm-lock.yaml")]);
+    by_path.repos[0].changed = Some(Vec::new());
+    let report = analyze(&by_path).unwrap();
+    assert_eq!(report.changed.len(), 1);
+    assert!(!report.entries[0].is_hit());
+}
+
+#[test]
+fn literal_importer_directories_and_explicit_directory_targets() {
+    let repo =
+        Repo::new(&[("routes/[id]/app.ts", ""), ("routes/[id]/fixtures/a.txt", ""), ("routes/i/fixtures/b.txt", "")]);
+    let files = ["routes/[id]/fixtures/a.txt", "routes/i/fixtures/b.txt"];
+    for target in ["./fixtures/*.txt", "./"] {
+        let options = Options::new(repo.path())
+            .entry("app", Entry::Files(vec!["routes/[id]/app.ts".into()]))
+            .changed(files.iter().map(PathBuf::from).collect())
+            .link(Link::new(LinkFrom::Files("**/app.ts".into()), [target]));
+        assert_eq!(analyze(&options).unwrap().entries[0].hits, ["routes/[id]/fixtures/a.txt"]);
+    }
+}
+
+#[test]
+fn tsconfig_roots_follow_links_on_both_revisions() {
+    let repo = Repo::new(&[
+        ("tsconfig.json", r#"{"extends":"./base.json","files":["app.ts"]}"#),
+        ("base.json", "{}"),
+        ("app.ts", ""),
+        ("schema.txt", ""),
+    ]);
+    let options = Options::new(repo.path())
+        .entry("app", config("tsconfig.json"))
+        .base("main")
+        .link(Link::new(LinkFrom::Files("base.json".into()), ["schema.txt"]));
+    repo.remove("schema.txt");
+    let entry = analyze(&options).unwrap().entries.remove(0);
+    assert_eq!(entry.chain, ["base.json", "schema.txt"]);
+    assert_eq!(entry.revision.as_deref(), Some("base"));
+}
+
+#[test]
+fn a_content_read_error_preserves_known_links_and_marks_the_entry_uncertain() {
+    let repo = Repo::new(&[("src/app.ts", ""), ("view.ejs", ""), ("known.txt", "")]);
+    fs::write(repo.path().join("view.ejs"), [0xff]).unwrap();
+    let mut options = Options::new(repo.path())
+        .entry("app", Entry::Files(vec!["src/app.ts".into()]))
+        .link(Link::new(LinkFrom::Files("src/app.ts".into()), ["view.ejs"]))
+        .link(Link::new(LinkFrom::Content { files: "*.ejs".into(), pattern: "include (.*)".into() }, ["$1"]))
+        .link(Link::new(LinkFrom::Files("*.ejs".into()), ["known.txt"]));
+    options.strict = true;
+    let report = analyze(&options.clone().changed(vec!["other.txt".into()])).unwrap();
+    assert_eq!(report.entries[0].reason.as_deref(), Some("unknown"));
+    assert_eq!(report.entries[0].diagnostics.len(), 1);
+    assert_eq!(report.entries[0].diagnostics[0].file, "view.ejs");
+    assert_eq!(analyze(&options.changed(vec!["known.txt".into()])).unwrap().entries[0].hits, ["known.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_template_symlinks_reach_their_contents() {
+    let repo = Repo::new(&[("src/app.ts", ""), ("base.ejs", "")]);
+    fs::create_dir(repo.path().join("templates")).unwrap();
+    std::os::unix::fs::symlink("../base.ejs", repo.path().join("templates/view.ejs")).unwrap();
+    for target in ["templates/view.ejs", "templates/*.ejs"] {
+        let options = Options::new(repo.path())
+            .entry("app", Entry::Files(vec!["src/app.ts".into()]))
+            .changed(vec!["base.ejs".into()])
+            .link(Link::new(LinkFrom::Files("src/app.ts".into()), [target]));
+        assert_eq!(analyze(&options).unwrap().entries[0].chain, ["src/app.ts", "templates/view.ejs", "base.ejs"]);
+    }
 }

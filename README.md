@@ -116,6 +116,8 @@ entry), `-i <entry>=<glob>` (hits one), `--github-output`, `--github-summary`, a
 | `uncommitted` | `boolean` | With `base`, count uncommitted and untracked files. Default `true`. |
 | `types` | `boolean` | Follow `import type` edges. Default `true`. |
 | `globals` | `string[]` | Globs whose changes hit every entry, such as `.nvmrc`. |
+| `links` | `Link[]` | Dependencies no import shows: `{ from: 'src/generated/<name>.ts', to: 'proto/<name\|snake>.proto' }`, `{ import: '#gen/*', to: 'schemas/**' }`, or `{ from, match, to }` for names in file contents. [Links guide](docs/guides/links.md) |
+| `repos` | `Record<name, path>` | Other checkouts; a link target `'api:proto/**'` sees their changes. |
 
 The result has `hit`, `any`, `has(name)`, `why(name)`, `entry(name)` (`{ hit, hits, chain, files }`),
 `changed` and `toString()`. `affectedAsync` runs on the libuv thread pool.
@@ -133,7 +135,9 @@ Static and dynamic imports, `require`, `import = require`, `import()` types, tri
 `require.resolve`, `jest`/`vi` mocks; `import.meta.glob`, `require.context` and template-literal imports as
 globs (a file the PR adds under one hits); `new URL(…, import.meta.url)` and `join(__dirname, …)` assets;
 `.vue`/`.svelte`/`.astro` scripts; workspace packages through their `node_modules` symlinks; and each
-installed package as its version range in the declaring `package.json`.
+installed package as its version range in the declaring `package.json`. What no import shows (generated
+code and its schema, virtual modules, templates named in strings, another repository) is declared as
+[links](docs/guides/links.md).
 [How it works →](https://enekos.github.io/affected/how-it-works.html)
 
 ## Speed

@@ -259,6 +259,8 @@ async function main(argv: string[]) {
       ...(base && { base }),
       ...(changed && { changed }),
       ...(globals.length && { globals }),
+      ...(config.links && { links: config.links }),
+      ...(config.repos && { repos: config.repos }),
       uncommitted: !values.committed,
       types: values['no-types'] ? false : values.types ?? config.types ?? (suite?.runner !== 'playwright'),
       ...(values.graph && { graph: 'mermaid' }),

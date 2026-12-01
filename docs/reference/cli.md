@@ -56,6 +56,8 @@ export default defineConfig({ entries: { api: 'apps/api/tsconfig.json' }, global
 ```
 
 A `tests` key (`{ "runner": "jest", "config": "jest.ci.config.js" }`) configures `affected tests`.
+`links` and `repos` declare [dependencies no import shows](../guides/links.html), such as generated code
+and its schema or a client package and the repository it is built from. They are config only.
 
 ```json
 {
@@ -113,7 +115,7 @@ Each [GitHub release](https://github.com/enekos/affected/releases) has `affected
 
 ```sh
 # Linux x64, any distribution
-version=0.2.0
+version=0.3.0
 curl -fsSLO "https://github.com/enekos/affected/releases/download/v$version/affected-x86_64-unknown-linux-musl.tar.gz"
 curl -fsSL "https://github.com/enekos/affected/releases/download/v$version/affected-x86_64-unknown-linux-musl.tar.gz.sha256" | sha256sum -c
 tar -xzf affected-x86_64-unknown-linux-musl.tar.gz affected && sudo mv affected /usr/local/bin/

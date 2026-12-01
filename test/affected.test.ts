@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { affected, affectedAsync, detectBase, fromNftTrace, shadowPlan, compareShadow } from '../src/index.ts'
+import { affected, affectedAsync, detectBase, fromNftTrace, links, shadowPlan, compareShadow } from '../src/index.ts'
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
 
@@ -159,6 +159,64 @@ test('strict selection and revision-specific trace explanations', async t => {
   assert.equal(why.revision, 'base')
   assert.deepEqual(why.traceSteps, ['real.ts'])
   assert.deepEqual(affected({ cwd: root, entries: options.entries, changed: ['real.ts'], trace }).hit, [])
+})
+
+test('links declare the dependencies no import shows', async t => {
+  const { root, write } = repo(t, {
+    'src/job.test.ts': "import { LineItem } from './generated/LineItem'\nimport '#gen/events'\nrender('offer')",
+    'src/generated/LineItem.ts': 'export const LineItem = 1',
+    'src/__snapshots__/job.test.ts.snap': 'exports[`a`] = 1',
+    'proto/line_item.proto': 'message LineItem {}',
+    'schemas/events/created.json': '{}',
+    'emails/offer.ejs': '<b>offer</b>',
+    'emails/reject.ejs': '<b>no</b>',
+  })
+  const options = {
+    cwd: root,
+    entries: { job: 'src/job.test.ts' },
+    base: 'main',
+    links: [
+      { from: 'src/generated/<name>.ts', to: 'proto/<name|snake>.proto' },
+      { import: '#gen/<kind>', to: 'schemas/<kind>/**' },
+      { from: 'src/**/*.ts', match: /RENDER\('(?<template>\w+)'\)/i, to: 'emails/<template>.ejs' },
+      ...links.snapshots(),
+    ],
+  }
+  assert.deepEqual(affected(options).entry('job').diagnostics, [])
+  write({ 'emails/reject.ejs': '<b>sorry</b>' })
+  assert.deepEqual(affected(options).hit, [])
+  for (const [file, chain] of [
+    ['proto/line_item.proto', ['src/job.test.ts', 'src/generated/LineItem.ts', 'proto/line_item.proto']],
+    ['schemas/events/created.json', ['src/job.test.ts', 'schemas/events/created.json']],
+    ['emails/offer.ejs', ['src/job.test.ts', 'emails/offer.ejs']],
+    ['src/__snapshots__/job.test.ts.snap', ['src/job.test.ts', 'src/__snapshots__/job.test.ts.snap']],
+  ] as const) {
+    const why = (await affectedAsync({ ...options, changed: [file] })).why('job', { details: true })
+    assert.deepEqual([why.reason, why.chain], ['link', chain])
+  }
+  // @ts-expect-error the direct API also rejects mixed matchers at runtime
+  assert.throws(() => affected({ ...options, links: [{ from: 'src/**', import: '#gen/*', to: 'schemas/**' }] }), /invalid link 0/)
+  assert.throws(() => affected({ ...options, links: [{ from: 'a/<name>.ts', to: 'b/<nmae>.ts' }] }), /invalid link 0: `<nmae>` is not captured/)
+})
+
+test('a link target in another repo sees that checkout\'s changes', t => {
+  const api = repo(t, { 'proto/user.proto': 'message User {}', 'README.md': '' })
+  const { root } = repo(t, { 'src/app.ts': "import { User } from '@acme/api-client/user'" })
+  const options = {
+    cwd: root,
+    entries: { app: 'src/app.ts' },
+    base: 'main',
+    links: links.packageSource('@acme/api-client', 'api:proto/**'),
+    repos: { api: api.root },
+  }
+  api.write({ 'README.md': 'docs' })
+  assert.deepEqual(affected(options).hit, [])
+  api.write({ 'proto/user.proto': 'message User { string id = 1; }' })
+  const result = affected(options)
+  assert.deepEqual(result.hit, ['app'])
+  assert.match(result.why('app')?.at(-1) ?? '', /^\.\.\/.*\/proto\/user\.proto$/)
+  assert.deepEqual(affected({ ...options, repos: { api: { path: api.root, changed: ['README.md'] } } }).hit, [])
+  assert.throws(() => affected({ ...options, repos: {} }), /`api` is not in `repos`/)
 })
 
 test('shadow comparison finds skipped failures and reports incomplete full runs', t => {

@@ -39,7 +39,7 @@ pub(crate) fn load_projects<S: Source>(source: &S, path: &Path) -> Result<Vec<Ts
     while let Some(config) = pending.pop() {
         let project = match load(source, &config) {
             Ok(project) => project,
-            Err(Error::EntryNotFound(_)) if config != path => continue,
+            Err(Error::EntryNotFound(_) | Error::MissingExtends { .. }) if config != path => continue,
             Err(error) => return Err(error),
         };
         for reference in &project.references {
@@ -87,7 +87,12 @@ fn config_chain<S: Source>(source: &S, path: &Path) -> Result<ConfigChain, Error
         if configs.len() >= MAX_EXTENDS_DEPTH {
             return Err(Error::Tsconfig { path: path.into(), message: "extends chain exceeds limit".into() });
         }
-        let value = read(source, &config)?;
+        let value = match read(source, &config) {
+            Err(Error::EntryNotFound(extends)) if config != path => {
+                return Err(Error::MissingExtends { config: path.into(), extends });
+            }
+            value => value?,
+        };
         let dir = config.parent().map(Path::to_path_buf).unwrap_or_default();
         merge(&mut merged, &value, &dir);
         configs.push(config);

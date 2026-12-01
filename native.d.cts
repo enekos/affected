@@ -40,6 +40,14 @@ export interface NativeEntryReport {
   traceSteps: Array<string>
 }
 
+/** `from`, `specifier`, or `from` with `pattern`: see `Link` in `index.ts`. */
+export interface NativeLink {
+  from?: string
+  specifier?: string
+  pattern?: string
+  to: Array<string>
+}
+
 export interface NativeOptions {
   cwd: string
   entries: Array<NativeEntry>
@@ -51,6 +59,15 @@ export interface NativeOptions {
   strict?: boolean
   mermaid?: boolean
   trace?: Array<NativeTraceEdge>
+  links?: Array<NativeLink>
+  repos?: Array<NativeRepo>
+}
+
+export interface NativeRepo {
+  name: string
+  path: string
+  base?: string
+  changed?: Array<string>
 }
 
 export interface NativeReport {

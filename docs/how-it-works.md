@@ -48,6 +48,14 @@ file (that is a base for further path building, not an asset).
 Dynamic requests with no static directory — `import(name)`, `` import(`${x}`) `` — are not edges. Declare
 what they load with [`inputs`](reference/api.html#entries).
 
+## Links
+
+Some dependencies are not in the code at all: generated files and their schema, a module that exists
+only after a build, a template named by a string, a package built from another repository. A
+[link](guides/links.html) declares them as a rule — files matching this depend on files matching that —
+and each match becomes an edge like any other: followed on both revisions, chained with imports, shown
+in `why`.
+
 ## Packages and manifests
 
 - **Workspace packages** resolve through their `node_modules` symlink to their source in the repository
@@ -69,6 +77,14 @@ what they load with [`inputs`](reference/api.html#entries).
 - The base graph reads `node_modules` from the working tree's install, not the base revision's.
 - An import whose case differs from the file (`./Foo` for `foo.ts`) resolves on macOS but is not matched
   to the changed path.
-- Bundler-only aliases (Vite/webpack `resolve.alias`) are not read; mirror them in tsconfig `paths`.
+- Bundler-only aliases (Vite/webpack `resolve.alias`) are not read; mirror them in tsconfig `paths`, or
+  declare them as an [`import` link](guides/links.html).
+- A tsconfig that extends a file a build generates (`.svelte-kit/tsconfig.json`, `.nuxt/tsconfig.json`)
+  cannot be loaded before that step. As an entry it is an error; for file entries its directory resolves
+  without it, so relative imports are still followed, `paths` aliases are not, and each file reports the
+  missing config as a diagnostic.
+- An installed workspace package is followed to its source; before `install`, or when its `main` points at
+  an unbuilt `dist/`, it is a leaf. A [`packageSource` link](guides/links.html#workspace-packages-consumed-through-their-build-output)
+  points it at the source.
 
 See the [roadmap](https://github.com/enekos/affected/blob/main/ROADMAP.md) for what is planned.
