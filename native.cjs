@@ -837,4 +837,6 @@ module.exports.__napiBindingTarget = __napiStampBindingTarget(nativeBinding, __n
 module.exports = nativeBinding
 module.exports.analyze = nativeBinding.analyze
 module.exports.analyzeAsync = nativeBinding.analyzeAsync
+module.exports.coverageCli = nativeBinding.coverageCli
 module.exports.expand = nativeBinding.expand
+module.exports.measureCoverage = nativeBinding.measureCoverage

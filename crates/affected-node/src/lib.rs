@@ -197,3 +197,61 @@ pub fn analyze_async(options: NativeOptions) -> Result<AsyncTask<Analysis>> {
     let mermaid = options.mermaid.unwrap_or(false);
     Ok(AsyncTask::new(Analysis(options.try_into()?, mermaid)))
 }
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeCoverageOutcome {
+    pub stdout: String,
+    pub stderr: String,
+    pub code: u32,
+}
+
+/// `affected coverage <arguments>`, with `base` standing in for `--base auto`.
+#[napi]
+pub fn coverage_cli(arguments: Vec<String>, cwd: String, base: String) -> NativeCoverageOutcome {
+    let var = |name: &str| std::env::var(name).ok();
+    let base = || base.clone();
+    let env = affected_coverage::cli::Env { cwd: cwd.into(), var: &var, base: &base };
+    let outcome = affected_coverage::cli::main(arguments.into_iter().map(Into::into), &env);
+    NativeCoverageOutcome { stdout: outcome.stdout, stderr: outcome.stderr, code: u32::from(outcome.code) }
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeCoverageOptions {
+    pub cwd: String,
+    pub reports: Vec<String>,
+    pub node_v8_coverage: Option<String>,
+    pub base: Option<String>,
+    /// The base was worked out, not named: no diff when it does not resolve.
+    pub guessed: Option<bool>,
+    pub committed: Option<bool>,
+    pub include: Option<Vec<String>>,
+    pub exclude: Option<Vec<String>>,
+    pub all: Option<bool>,
+    pub allow_stale: Option<bool>,
+}
+
+/// The coverage report as JSON.
+#[napi]
+pub fn measure_coverage(options: NativeCoverageOptions) -> Result<String> {
+    use affected_coverage::Base;
+    let failed = |error: String| Error::new(Status::GenericFailure, error);
+    let options = affected_coverage::Options {
+        cwd: options.cwd.into(),
+        inputs: options.reports.into_iter().map(Into::into).collect(),
+        node_v8_coverage: options.node_v8_coverage,
+        base: match (options.base, options.guessed.unwrap_or(false)) {
+            (None, _) => Base::None,
+            (Some(base), true) => Base::Guessed(base),
+            (Some(base), false) => Base::Named(base),
+        },
+        committed: options.committed.unwrap_or(false),
+        include: options.include.unwrap_or_default(),
+        exclude: options.exclude.unwrap_or_default(),
+        all: options.all.unwrap_or(false),
+        allow_stale: options.allow_stale.unwrap_or(false),
+    };
+    let report = affected_coverage::measure(&options).map_err(|error| failed(error.to_string()))?;
+    report.render(affected_coverage::Format::Json, true).map_err(|error| failed(error.to_string()))
+}

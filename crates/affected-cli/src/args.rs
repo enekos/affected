@@ -8,6 +8,7 @@ use lexopt::prelude::*;
 use crate::Error;
 
 pub const USAGE: &str = "Usage: affected --entry <name>=<tsconfig.json | file,file…> [options]
+       affected coverage [reports…] [options] [-- <command…>]   (see affected coverage --help)
 
 Options:
   --entry, -e <name>=<paths>  Entry to check: a tsconfig.json, or files and globs, comma-separated

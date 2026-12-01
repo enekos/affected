@@ -10,6 +10,7 @@ nav_order: 2
 affected [options]                         which entries does the diff reach?
 affected tests [options]                   which test files? Vitest or Jest lists them
 affected [tests] [options] -- <command…>   run <command> with the selection
+affected coverage [reports…] [options] [-- <command…>]   measure coverage; see below
 ```
 
 After `--`, `{files}` expands to the first root of each hit entry (the test file with `tests`) and
@@ -44,6 +45,27 @@ fails, the command runs on everything. Its exit code becomes affected's.
 | `-V, --version` | Version (standalone binary only). |
 
 Errors always exit `2`.
+
+## `affected coverage`
+
+Reads raw V8 output, Istanbul JSON or lcov, or runs a command and measures what Node recorded.
+See the [coverage guide](../guides/coverage.html).
+
+| Flag | |
+|---|---|
+| `[reports…]` | Report files and directories. Default: the directory `NODE_V8_COVERAGE` names, then coverage directories at and below the working directory. |
+| `-- <command…>` | Run the command with `NODE_V8_COVERAGE` set and measure it. Its output goes to stderr and its exit code is kept. When Node recorded nothing that fits the files (Vitest, Jest), the reports the command wrote are read. Not with named reports. |
+| `--base <ref\|auto\|none>` | Also report the lines changed since the fork from `<ref>`. Default `auto`. |
+| `--committed` | Compare the base with `HEAD`, not the working tree. |
+| `--include <glob>`, `--exclude <glob>` | Narrow the files measured; repeatable. |
+| `--all` | Count source files no test loaded as uncovered. |
+| `--allow-stale` | Place counts on files that changed after they were recorded. |
+| `--files` | List every file, not only the summary. |
+| `--format <format>` | `text`, `json`, `lcov`, `github` (annotations) or `markdown`. `--json` is short for `--format json`. |
+| `--lcov-out <file>` | Also write an lcov tracefile. |
+| `--github-summary` | Also append the Markdown report to `$GITHUB_STEP_SUMMARY`. |
+| `--min-lines`, `--min-functions`, `--min-branches`, `--min-diff <percent>` | Exit 1 under the minimum. `--min-diff` applies to changed lines. |
+| `--cwd <dir>` | Run as if started in `<dir>`. |
 
 ## Config file
 

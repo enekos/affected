@@ -122,6 +122,21 @@ The result has `hit`, `any`, `has(name)`, `why(name)`, `entry(name)` (`{ hit, hi
 `changed` and `toString()`. `affectedAsync` runs on the libuv thread pool.
 [Full API reference →](https://enekos.github.io/affected/reference/api.html)
 
+## Coverage
+
+`affected coverage` measures lines, functions and branches from what Node records itself, with no
+instrumentation, and reports the coverage of the lines a change added:
+
+```sh
+npx affected coverage --min-diff 80 -- node --test
+# Changed lines since main: 0.0%  0 / 4
+#   src/price.js  11–13
+#   src/tax.js    never loaded: 1
+```
+
+It also reads Istanbul JSON and lcov, maps bundled code back through source maps, and withdraws counts
+recorded against an older version of a file. [Coverage guide →](https://enekos.github.io/affected/guides/coverage.html)
+
 ## Checking a CI selection
 
 Use `--strict` to include entries with unresolved imports. Each diagnostic names the file and revision. npm (v2/v3), pnpm (v6/v9) and Yarn Berry lockfiles select entries that import a changed dependency, including transitive and peer updates. Yarn classic and Bun lockfiles, unknown lockfile versions, and changes to lockfile settings, overrides or patches select every entry.

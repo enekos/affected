@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 affected-core.workspace = true
+affected-coverage.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
 

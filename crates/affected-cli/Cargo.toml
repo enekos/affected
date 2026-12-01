@@ -24,6 +24,7 @@ path = "src/main.rs"
 
 [dependencies]
 affected-core.workspace = true
+affected-coverage.workspace = true
 lexopt.workspace = true
 serde.workspace = true
 # Config entries keep their declaration order, like `Object.entries` in the Node CLI.

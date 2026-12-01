@@ -25,10 +25,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "affected-coverage"
+version = "0.3.0"
+dependencies = [
+ "dunce",
+ "globset",
+ "lexopt",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_span",
+ "oxc_syntax",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "affected-node"
 version = "0.3.0"
 dependencies = [
  "affected-core",
+ "affected-coverage",
  "napi",
  "napi-build",
  "napi-derive",
@@ -39,6 +61,7 @@ name = "affected-ts"
 version = "0.3.0"
 dependencies = [
  "affected-core",
+ "affected-coverage",
  "lexopt",
  "serde",
  "serde_json",

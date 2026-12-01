@@ -4,6 +4,7 @@ import { appendFileSync, readFileSync, writeFileSync, renameSync, rmSync } from 
 import { randomUUID } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { affected, compareShadow, detectBase, expandGlobs, isGlob, shadowPlan, type Affected, type EntryInput, type EntryPaths, type TraceEdge } from './index.ts'
+import { coverageCli } from './coverage.ts'
 import { loadConfig, type AffectedConfig, type Runner } from './config.ts'
 import { discoverTests, testEntries } from './tests.ts'
 import { FORMATS, firstRoot, githubOutput, githubSummary, render, selectedPaths, substitute, type Format } from './select.ts'
@@ -16,6 +17,9 @@ const usage = `Usage:
                                       expand to it, and the files go last without either. An
                                       empty selection skips the command; a failed analysis
                                       runs it on everything.
+  affected coverage [reports…] [options] [-- <command…>]
+                                      Line, function, branch and changed-line coverage from V8,
+                                      Istanbul or lcov reports; \`affected coverage --help\`.
 
 Entries:
   --entry, -e <name>=<paths>  Entry to check: a tsconfig.json, or files and globs, comma-separated
@@ -116,6 +120,10 @@ function exec(command: readonly string[]): never {
 }
 
 async function main(argv: string[]) {
+  if (argv[0] === 'coverage') {
+    process.exitCode = coverageCli(argv.slice(1), detectBase())
+    return
+  }
   const separator = argv.indexOf('--')
   const command = separator === -1 ? undefined : argv.slice(separator + 1)
   const args = separator === -1 ? argv : argv.slice(0, separator)
