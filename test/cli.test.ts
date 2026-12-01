@@ -401,3 +401,54 @@ test('component tests select through imports and treat the template as setup', a
   assert.equal(names('src/theme.js').length, 2)
   assert.equal(names('playwright/index.html').length, 2)
 })
+
+test('Playwright shadow plans compare by project and file against the JSON reporter', async t => {
+  const { root, write, run } = repo(t, {
+    'package.json': '{"devDependencies":{"@playwright/test":"*"}}',
+    '.gitignore': 'node_modules/\ntest-results/\n',
+    'playwright.config.cjs': "module.exports = { testDir: './e2e', projects: [{ name: 'desktop' }, { name: 'mobile' }] }",
+    'e2e/buy.spec.js': spec("require('./pages/cart');"),
+    'e2e/login.spec.js': "const {test}=require('@playwright/test'); test('login',()=>{})",
+    'e2e/pages/cart.js': '',
+  })
+  const bin = await linkPlaywright(root)
+  write({ 'e2e/login.spec.js': "const {test}=require('@playwright/test'); test('login',({}, info)=>{ if (info.project.name === 'mobile') throw new Error('broken') })" })
+  write({ 'e2e/pages/cart.js': '// edited' })
+  const planned = run(['tests', '-c', 'e2e/pages/cart.js', '--shadow-out', 'plan.json'])
+  assert.equal(planned.status, 0, planned.stderr)
+  const plan = JSON.parse(readFileSync(join(root, 'plan.json'), 'utf8'))
+  assert.equal(plan.runner, 'playwright')
+  assert.deepEqual(plan.entries.filter((e: { selected: boolean }) => e.selected).map((e: { name: string }) => e.name), ['[desktop] › buy.spec.js', '[mobile] › buy.spec.js'])
+  const full = spawnSync(process.execPath, [bin, 'test', '--reporter=json'], { cwd: root, encoding: 'utf8' })
+  assert.equal(full.status, 1)
+  writeFileSync(join(root, 'full.json'), full.stdout)
+  const compare = run(['--compare-shadow', 'plan.json', '--results', 'full.json'])
+  assert.equal(compare.status, 1, compare.stderr)
+  const report = JSON.parse(compare.stdout)
+  assert.deepEqual(report.missed, ['[mobile] › login.spec.js'])
+  assert.equal(report.executedSuites, 4)
+  assert.deepEqual(report.missingResults, [])
+
+  const ordered = run(['tests', '-c', 'e2e/pages/cart.js', '--order', '--', process.execPath, bin, 'test', '--test-list', '{test-list}', '--reporter=line'])
+  assert.equal(ordered.status, 1, 'the failure in the second run sets the exit status')
+  assert.match(ordered.stderr, /running the 2 affected first, then the other 2/)
+  assert.match(ordered.stdout, /2 passed[\s\S]*1 failed[\s\S]*1 passed/)
+})
+
+test('--order runs the selection first and then the rest, skipping nothing', t => {
+  const { root, write, run } = repo(t, { ...suite })
+  write({ 'src/b.ts': 'export const b = 2' })
+  const log = join(root, 'calls.txt')
+  const record = [process.execPath, '-e', `require('fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(1)) + '\\n')`]
+  const ordered = run(['-e', 'src/*.test.ts', '-b', 'main', '--order', '--', ...record, '{files}'])
+  assert.equal(ordered.status, 0, ordered.stderr)
+  assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)), [
+    ['src/a.test.ts'], ['src/[id].test.ts', 'src/c.test.ts'],
+  ])
+  assert.deepEqual(run(['-e', 'src/*.test.ts', '-b', 'main', '--order', '-f', 'paths']).stdout.trim().split('\n'), ['src/a.test.ts', 'src/[id].test.ts', 'src/c.test.ts'])
+  rmSync(log)
+  const failing = run(['-e', 'src/*.test.ts', '-b', 'main', '--order', '--', process.execPath, '-e', `require('fs').appendFileSync(${JSON.stringify(log)}, 'x'); process.exit(process.argv[1] === 'src/a.test.ts' ? 3 : 0)`, '{files}'])
+  assert.equal(failing.status, 3)
+  assert.equal(readFileSync(log, 'utf8'), 'xx', 'the rest still runs after a failing selection')
+  assert.equal(run(['-e', 'src/*.test.ts', '-b', 'main', '--order']).status, 2)
+})

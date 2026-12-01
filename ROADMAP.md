@@ -68,7 +68,7 @@ minutes and missed 0 failures".
 - [ ] **Savings and safety ledger.** Append each shadow result to a JSON artifact or a branch file. The
       job summary shows trailing precision, recall and minutes saved. "0 misses over 50 runs" is the
       number that gets the flag flipped.
-- [ ] **Reorder instead of skip.** `--order` runs hit tests first, closest chain first, then the rest. It
+- [x] **Reorder instead of skip.** `--order` runs hit tests first, closest chain first, then the rest. It
       cuts time to first failure and cannot miss anything. This is the mode for teams that won't skip yet.
 - [ ] **Safety-net presets.** Select on PRs, run everything on the merge queue and on `main`. When a later
       full run fails a test the selection skipped, record the miss with its chain.

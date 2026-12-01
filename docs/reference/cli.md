@@ -34,12 +34,13 @@ fails, the command runs on everything. Its exit code becomes affected's.
 | `--no-config` | Ignore the config file. |
 | `--trace <file>` | Load a JSON array of dependency edges with `from`, `to` and optional `revision` (`head` or `base`). Paths are relative to the working directory. |
 | `--shadow-out <file>` | Save the proposed test selection. Use the test file as the first root of each entry. |
-| `--compare-shadow <plan> --results <runner.json>` | Compare against a full Vitest or Jest JSON report. Exit 1 for missed failures or missing candidate results, 2 for invalid input, and 0 for agreement. |
+| `--compare-shadow <plan> --results <runner.json>` | Compare against a full Vitest, Jest or Playwright (`--reporter=json`) JSON report. A plan from Playwright discovery matches by project and file and lists flaky specs separately. Exit 1 for missed failures or missing candidate results, 2 for invalid input, and 0 for agreement. |
 | `-f, --format <format>` | `text`, `json`, `names`, `paths` (first root of each hit entry), or `vitest`, `jest`, `playwright`: runner arguments, one per line, that run exactly the hit files or nothing. |
 | `--json`, `--names` | Short for `--format json` and `--format names`. |
 | `--github-output` | Append `affected` (JSON array of hit names), `any`, `files`, `matrix` (`{"entry": [...]}`), `count` and `total` to `$GITHUB_OUTPUT`. |
 | `--github-summary` | Append a Markdown table of hits and their chains to `$GITHUB_STEP_SUMMARY`. |
 | `--exit-code` | Exit `0` when an entry is hit, `1` when none is. |
+| `--order` | With a command: run the hit entries first, then the rest in a second run of the same command, and exit with the first failure. Nothing is skipped. With `--format paths\|names`: hit entries first, closest chain first, then the rest. |
 | `-h, --help` | Help. |
 | `-V, --version` | Version (standalone binary only). |
 

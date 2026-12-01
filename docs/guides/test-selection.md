@@ -110,6 +110,28 @@ npx affected --compare-shadow "$RUNNER_TEMP/selection.json" --results "$RUNNER_T
 
 The comparison prints candidate and selection counts, failing files missed by the selector, and candidate files missing from the full run. It exits 1 for either disagreement. The full test step retains its own exit status. For programmatic use, call `shadowPlan(result, entries, cwd)` and `compareShadow(plan, runnerJson, cwd)`.
 
+
+For Playwright, write the plan from discovery and compare it with the JSON reporter. Entries match by
+project and file, so a spec skipped for one project and failing there counts as a miss even when it ran
+for another. Flaky specs (failed, then passed on retry) are listed apart and are not misses.
+
+```sh
+npx affected tests --runner playwright --shadow-out "$RUNNER_TEMP/selection.json"
+pnpm exec playwright test --reporter=json > "$RUNNER_TEMP/full.json"
+npx affected --compare-shadow "$RUNNER_TEMP/selection.json" --results "$RUNNER_TEMP/full.json"
+```
+
+## Run the selection first instead of skipping
+
+`--order` splits one run into two: the hit tests, then the rest. Nothing is skipped, so it cannot miss
+a failure, but a broken selection fails minutes sooner. It suits slow browser suites before a team
+trusts skipping.
+
+```sh
+npx affected tests --runner playwright --order -- playwright test --test-list {test-list}
+```
+
+The exit status is the first failing run's. With no hits, or every test hit, the command runs once.
 ## Explain a selection
 
 ```ts
