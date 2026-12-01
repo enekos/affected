@@ -90,6 +90,35 @@ installed package. See [how it works](../how-it-works.html#packages-and-manifest
 
 Returns the ref `base: 'auto'` resolves to for the given environment (default `process.env`).
 
+## `coverage(options?)`
+
+Measures coverage from reports a test run left behind and returns a `CoverageReport`. It does not run
+anything; see the [coverage guide](../guides/coverage.html) for what the counts mean.
+
+```ts
+import { coverage } from '@enekos/affected'
+
+const report = coverage({ reports: ['coverage'], base: 'auto' })
+for (const file of report.diff?.files ?? []) console.log(file.path, file.uncovered)
+```
+
+| Option | | |
+|---|---|---|
+| `cwd` | `string` | Paths are relative to it. Default `process.cwd()`. |
+| `reports` | `string[]` | Files and directories: raw V8 output, Istanbul JSON or lcov. Default: the directory `NODE_V8_COVERAGE` names, then coverage directories at and below `cwd`. |
+| `base` | `string` | Also report the lines changed since the fork from this ref. `'auto'` as in `affected`; a guessed ref that does not exist gives `diff: null`. |
+| `committed` | `boolean` | With `base`, compare it with `HEAD` rather than the working tree. |
+| `include`, `exclude` | `string[]` | Globs that narrow the files measured. |
+| `all` | `boolean` | Count source files no test loaded as uncovered. |
+| `allowStale` | `boolean` | Place counts on files that changed after they were recorded. |
+
+| Result | | |
+|---|---|---|
+| `totals` | `{ lines, functions, branches }` | Each `{ covered, total }`. |
+| `files` | `FileCoverage[]` | Per file: the three counters, `uncovered` line ranges, `partial` lines, `uncalled` functions, `stale` (the reason, or `null`) and `unloaded`. |
+| `diff` | `ChangedCoverage \| null` | `base`, `lines`, per-file `covered`, `uncovered`, `partial` and `unknown` (`'never-loaded'`, `'stale'` or `null`), and `unmeasured` paths. |
+| `inputs`, `warnings`, `root` | | The reports read, what could not be placed, and the repository root. |
+
 ## Glob entries
 
 `globEntries(patterns, cwd?)` returns one entry per matching file, named by its path:

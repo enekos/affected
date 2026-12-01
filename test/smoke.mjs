@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { affected, affectedAsync, globEntries } from '../dist/index.js'
+import { affected, affectedAsync, coverage, globEntries } from '../dist/index.js'
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url))
 const root = mkdtempSync(join(tmpdir(), 'affected-smoke-'))
@@ -39,6 +39,18 @@ try {
   assert.deepEqual(Object.keys(globEntries('src/*.ts', root)), ['src/a.ts', 'src/index.ts'])
   const paths = spawnSync(process.execPath, [cli, '-e', 'src/*.ts', '-b', 'main', '-f', 'vitest'], { cwd: root, encoding: 'utf8' })
   assert.equal(paths.stdout, '--passWithNoTests\nsrc/a.ts\nsrc/index.ts\n', paths.stderr)
+
+  write({ 'src/math.js': 'export const double = n => n * 2\nexport const unused = () => 0\n', 'run.mjs': "import { double } from './src/math.js'\ndouble(2)\n" })
+  const measured = spawnSync(process.execPath, [cli, 'coverage', '--base', 'none', '--json', '--', process.execPath, 'run.mjs'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, NODE_V8_COVERAGE: '' },
+  })
+  assert.equal(measured.status, 0, measured.stderr)
+  const math = JSON.parse(measured.stdout).files.find(file => file.path === 'src/math.js')
+  assert.deepEqual(math.functions, { covered: 1, total: 2 })
+  writeFileSync(join(root, 'lcov.info'), 'SF:src/math.js\nDA:1,1\nDA:2,0\nend_of_record\n')
+  assert.deepEqual(coverage({ cwd: root, reports: ['lcov.info'] }).totals.lines, { covered: 1, total: 2 })
   console.log(`smoke ok: node ${process.version} ${process.platform}-${process.arch}`)
 } finally {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })

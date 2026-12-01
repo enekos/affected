@@ -13,8 +13,34 @@ export declare function analyze(options: NativeOptions): NativeReport
 
 export declare function analyzeAsync(options: NativeOptions): Promise<NativeReport>
 
+/** `affected coverage <arguments>`, with `base` standing in for `--base auto`. */
+export declare function coverageCli(arguments: Array<string>, cwd: string, base: string): NativeCoverageOutcome
+
 /** Files matching any `include` glob and no `exclude` glob, relative to `cwd`, sorted. */
 export declare function expand(cwd: string, include: Array<string>, exclude: Array<string>): Array<string>
+
+/** The coverage report as JSON. */
+export declare function measureCoverage(options: NativeCoverageOptions): string
+
+export interface NativeCoverageOptions {
+  cwd: string
+  reports: Array<string>
+  nodeV8Coverage?: string
+  base?: string
+  /** The base was worked out, not named: no diff when it does not resolve. */
+  guessed?: boolean
+  committed?: boolean
+  include?: Array<string>
+  exclude?: Array<string>
+  all?: boolean
+  allowStale?: boolean
+}
+
+export interface NativeCoverageOutcome {
+  stdout: string
+  stderr: string
+  code: number
+}
 
 export interface NativeDiagnostic {
   file: string

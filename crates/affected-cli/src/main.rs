@@ -4,6 +4,10 @@ use std::process::ExitCode;
 use affected_cli::{Command, Config, Context, Error, USAGE, render};
 
 fn main() -> ExitCode {
+    let mut arguments = std::env::args_os().skip(1).peekable();
+    if arguments.peek().is_some_and(|first| first == "coverage") {
+        return coverage(arguments.skip(1));
+    }
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(Error::Usage(message)) => {
@@ -14,6 +18,25 @@ fn main() -> ExitCode {
             eprintln!("affected: {message}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// `affected coverage …`: its own arguments, its own usage.
+fn coverage(arguments: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
+    let var = |name: &str| std::env::var(name).ok();
+    let base = || affected_cli::detect_base(var);
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
+        Err(error) => {
+            eprintln!("affected coverage: working directory: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let outcome = affected_coverage::cli::main(arguments, &affected_coverage::cli::Env { cwd, var: &var, base: &base });
+    eprint!("{}", outcome.stderr);
+    match print(&outcome.stdout) {
+        Ok(()) => ExitCode::from(outcome.code),
+        Err(_) => ExitCode::from(2),
     }
 }
 

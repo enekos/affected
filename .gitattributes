@@ -1,2 +1,4 @@
 # Lockfile fixtures are compared byte for byte; a CRLF checkout on Windows would change them.
 crates/affected-core/tests/fixtures/** text eol=lf
+# Generated code is mapped back by byte offset; a CRLF checkout would shift every position.
+crates/affected-coverage/tests/fixtures/** text eol=lf

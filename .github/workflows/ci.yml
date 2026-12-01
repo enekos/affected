@@ -32,6 +32,10 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      # The coverage tests measure real Node runs.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
       - run: git config --global user.email ci@localhost && git config --global user.name CI
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
