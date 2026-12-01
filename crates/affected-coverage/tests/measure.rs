@@ -349,7 +349,8 @@ fn a_command_whose_runner_hides_its_code_from_node_is_read_from_its_own_report()
         "test/rewrites.mjs",
         "import { readFileSync } from 'node:fs';\n\
          import { Script } from 'node:vm';\n\
-         const file = new URL('../src/plain.cjs', import.meta.url).pathname;\n\
+         import { fileURLToPath } from 'node:url';\n\
+         const file = fileURLToPath(new URL('../src/plain.cjs', import.meta.url));\n\
          const text = '(function (module) {' + readFileSync(file, 'utf8') + '\\n})';\n\
          new Script(text, { filename: file }).runInThisContext()({});\n",
     );

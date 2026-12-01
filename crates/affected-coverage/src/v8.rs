@@ -189,25 +189,23 @@ impl<'a> V8<'a> {
             Ok(dump) => dump,
             Err(error) => return failed(format!("{}: not V8 coverage: {error}", file.display())),
         };
+        // Node keys a map by the script's `file:` URL, and on Windows names a CommonJS script by its path.
+        let by_path: FxHashMap<String, &MapEntry<'_>> =
+            dump.maps.iter().flatten().filter_map(|(url, entry)| Some((path_key(&from_url(url)?), entry))).collect();
         let evidence = dump
             .result
             .par_iter()
             .fold(EvidenceMap::default, |mut evidence, script| {
-                self.script(script, dump.maps.as_ref(), &mut evidence);
+                self.script(script, &by_path, &mut evidence);
                 evidence
             })
             .reduce(EvidenceMap::default, evidence::merge);
         Ingested { evidence, warnings: Vec::new() }
     }
 
-    fn script(
-        &self,
-        script: &Script<'_>,
-        maps: Option<&FxHashMap<Cow<'_, str>, MapEntry<'_>>>,
-        evidence: &mut EvidenceMap,
-    ) {
+    fn script(&self, script: &Script<'_>, maps: &FxHashMap<String, &MapEntry<'_>>, evidence: &mut EvidenceMap) {
         let Some(path) = from_url(&script.url).filter(|path| path.is_absolute()) else { return };
-        let entry = maps.and_then(|maps| maps.get(script.url.as_ref()));
+        let entry = maps.get(&path_key(&path)).copied();
         let targets = self.plan(&script.url, &path, entry);
         if targets.is_empty() {
             return;
@@ -324,6 +322,17 @@ impl<'a> V8<'a> {
     }
 }
 
+/// One spelling for a path however it was written: `D:\a\b.js` and `d:/a/b.js` are one file.
+fn path_key(path: &Path) -> String {
+    let key = path.to_string_lossy().replace('\\', "/");
+    match key.as_bytes() {
+        [letter, b':', ..] if letter.is_ascii_uppercase() => {
+            key.replacen(char::from(*letter), &char::from(letter.to_ascii_lowercase()).to_string(), 1)
+        }
+        _ => key,
+    }
+}
+
 /// UTF-16 offsets of line starts, from line lengths that leave out the line break.
 fn line_starts(lengths: impl Iterator<Item = u32>) -> Vec<u32> {
     let mut next = 0_u32;
@@ -374,7 +383,9 @@ fn aligned(functions: &[Function], syntax: &Syntax, url_length: u32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Function, Range, Segments, line_starts, source_path};
+    use std::path::Path;
+
+    use super::{Function, Range, Segments, from_url, line_starts, path_key, source_path};
 
     fn function(ranges: &[(u32, u32, u64)]) -> Function {
         Function { ranges: ranges.iter().map(|range| Range { start: range.0, end: range.1, count: range.2 }).collect() }
@@ -408,6 +419,7 @@ mod tests {
     fn bundler_source_names_become_paths() {
         assert_eq!(source_path("webpack://app/./src/a.ts?1234").as_deref(), Some("./src/a.ts".as_ref()));
         assert_eq!(source_path("../src/a.ts").as_deref(), Some("../src/a.ts".as_ref()));
+        assert_eq!(path_key(Path::new(r"D:\a\dist\lib.js")), path_key(&from_url("file:///d:/a/dist/lib.js").unwrap()));
         assert_eq!(source_path("file:///repo/src/a.ts").as_deref(), Some("/repo/src/a.ts".as_ref()));
         assert_eq!(source_path("webpack://app").as_deref(), None);
     }
