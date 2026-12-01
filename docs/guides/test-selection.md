@@ -63,7 +63,33 @@ npx affected tests --runner playwright -b origin/main -- playwright test --test-
 
 Each entry identifies a project and a spec file. A temporary Playwright test list preserves that pair when multiple projects share the same file. Playwright runs its usual prerequisites. If a helper declares tests outside their collected spec file, Playwright cannot reliably express that file in a test list. The command falls back to the full run and a plan-only invocation reports the reason. To pass the plan to an existing scheduler, use `--names` for Playwright test-list lines or `--format paths` for a deduplicated file list. Pass the same config to discovery and execution when using a custom config. Test-list execution requires a Playwright version with `--test-list`.
 
-The config and its imports, global setup/teardown and prerequisite project files are roots for the relevant entries. Deleted scripts in a prerequisite project's directory conservatively select its dependents. Playwright discovery defaults to runtime imports. Use `--types` to include type-only imports. For browser or service code reached only over the network, supply traced edges or configured inputs.
+The config and its imports, global setup/teardown and prerequisite project files are roots for the relevant entries. Deleted scripts in a prerequisite project's directory conservatively select its dependents. Playwright discovery defaults to runtime imports. Use `--types` to include type-only imports.
+
+### The app under test
+
+End-to-end specs never import the app: they load it with `page.goto`. The import graph alone would
+call every spec unaffected by an app change, so discovery adds the app. A change the app reaches
+selects every end-to-end spec, with reason `app`. A change to a spec, a page object or a fixture
+under the test directory still selects only the specs that import it.
+
+Without configuration the app is every changed file outside the Playwright test directories, so a
+README edit runs the whole suite. Name the app to narrow that:
+
+```json
+{ "tests": { "runner": "playwright", "app": { "from": "tsconfig.app.json", "inputs": ["index.html", "public/**"] } } }
+```
+
+`app` takes the same shapes as an entry: a tsconfig, entry files, or `{ from, inputs }` for files no
+import reaches (HTML, static assets, server code behind an API). A test directory at the repository
+root holds the app too, so there only spec files count as test changes.
+
+Component testing (`@playwright/experimental-ct-*`) mounts what each spec imports, so it selects
+through the import graph like a unit test. The template's `index.*` script is a root of every spec and
+its `index.html` a global. A config is recognised as component testing when it names the package;
+one that reaches it through another file is treated as end-to-end, which only selects more.
+
+Glob entries with `--format playwright` get no app and print a warning: use discovery, or add the app
+with `--global`/`--input`.
 
 Runtime analysis across a git base can narrow a change to an exported function, class or literal through a barrel of re-exports. Both revisions must preserve the exports and module initialization. A side-effect import, namespace consumer or uncertain change keeps the broader selection. The file inventory still lists all reachable modules.
 
@@ -84,6 +110,28 @@ npx affected --compare-shadow "$RUNNER_TEMP/selection.json" --results "$RUNNER_T
 
 The comparison prints candidate and selection counts, failing files missed by the selector, and candidate files missing from the full run. It exits 1 for either disagreement. The full test step retains its own exit status. For programmatic use, call `shadowPlan(result, entries, cwd)` and `compareShadow(plan, runnerJson, cwd)`.
 
+
+For Playwright, write the plan from discovery and compare it with the JSON reporter. Entries match by
+project and file, so a spec skipped for one project and failing there counts as a miss even when it ran
+for another. Flaky specs (failed, then passed on retry) are listed apart and are not misses.
+
+```sh
+npx affected tests --runner playwright --shadow-out "$RUNNER_TEMP/selection.json"
+pnpm exec playwright test --reporter=json > "$RUNNER_TEMP/full.json"
+npx affected --compare-shadow "$RUNNER_TEMP/selection.json" --results "$RUNNER_TEMP/full.json"
+```
+
+## Run the selection first instead of skipping
+
+`--order` splits one run into two: the hit tests, then the rest. Nothing is skipped, so it cannot miss
+a failure, but a broken selection fails minutes sooner. It suits slow browser suites before a team
+trusts skipping.
+
+```sh
+npx affected tests --runner playwright --order -- playwright test --test-list {test-list}
+```
+
+The exit status is the first failing run's. With no hits, or every test hit, the command runs once.
 ## Explain a selection
 
 ```ts

@@ -120,6 +120,7 @@ const files = selectedPaths(result, entries)
 | `loadConfig(cwd?, file?)` | Loads `file` or the `affected.config.*` in `cwd`: `{ path, config }` or `undefined`. |
 | `selectedPaths(result, entries)` | The first root of each hit entry. |
 | `runnerArgs('vitest' \| 'jest' \| 'playwright', paths)` | Arguments that run exactly `paths`, or nothing when it is empty. |
+| `withApp(entries, suite, app)`, `selectThroughApp(result, suite)` | Add the app under test to a Playwright end-to-end suite's entries, then select every spec when the app is hit. Without `app`, any changed file outside the test directories counts. |
 | `render(result, entries, format)` | The CLI's `--format` output. |
 | `githubOutput(result, entries)` / `githubSummary(result, base?)` | The CLI's `$GITHUB_OUTPUT` lines and job summary. |
 

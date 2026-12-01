@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { PlaywrightInventory } from './playwright-reporter.ts'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -22,6 +22,12 @@ export interface TestSuite {
   readonly files: readonly TestFile[]
   /** Runner config files: a change to one can change every test. */
   readonly globals: readonly string[]
+  /**
+   * Set when the tests reach the app through a browser rather than through imports (Playwright
+   * end-to-end projects). `testDirs` hold the specs and their helpers, relative to `cwd`; a test
+   * directory at or above `cwd` is left out, since it holds the app too.
+   */
+  readonly e2e?: { readonly testDirs: readonly string[] }
 }
 
 export interface DiscoverOptions {
@@ -201,6 +207,21 @@ function playwright(cwd: string, config: string | undefined, diff: DiscoverOptio
   const globals = inventory.config ? [local(cwd, inventory.config) ?? inventory.config] : []
   const removed = inventory.projects.some(p => p.dependencies.length || p.teardown) ? removedScripts(cwd, diff) : []
   const common = [...globals, ...inventory.hooks.map(path => local(cwd, path)).filter(path => path !== undefined)]
+  // Component testing (`@playwright/experimental-ct-*`) mounts what each spec imports. A config that
+  // reaches it only through another file counts as end-to-end, which selects more, never less.
+  const component = inventory.config !== undefined && /@playwright\/experimental-ct-/.test(readFileSync(inventory.config, 'utf8'))
+  if (component) {
+    // The template's index script is bundled into every mounted page; its index.html is not code.
+    const configDir = inventory.config ? dirname(inventory.config) : cwd
+    for (const dir of new Set(inventory.projects.map(project => resolve(configDir, project.templateDir ?? 'playwright')))) {
+      for (const name of ['index.ts', 'index.tsx', 'index.js', 'index.jsx']) {
+        const path = local(cwd, join(dir, name))
+        if (path && existsSync(join(dir, name))) common.push(path)
+      }
+      const html = local(cwd, join(dir, 'index.html'))
+      if (html) globals.push(html)
+    }
+  }
   const files = new Map<string, TestFile>()
   for (const project of inventory.projects) {
     const setup = new Set(common)
@@ -233,7 +254,10 @@ function playwright(cwd: string, config: string | undefined, diff: DiscoverOptio
       files.set(name, { name, project: project.name, path, setup: [...new Set([...(files.get(name)?.setup ?? []), ...setup])].sort() })
     }
   }
-  return { runner: 'playwright', files: [...files.entries()].sort(([a], [b]) => a < b ? -1 : 1).map(([, file]) => file), globals: [...new Set(globals)] }
+  const testDirs = [...new Set(inventory.projects.map(project => local(cwd, project.dir))
+    .filter((dir): dir is string => dir !== undefined && dir !== '' && dir !== '..' && !dir.startsWith('../')))].sort()
+  return { runner: 'playwright', files: [...files.entries()].sort(([a], [b]) => a < b ? -1 : 1).map(([, file]) => file), globals: [...new Set(globals)],
+    ...(!component && { e2e: { testDirs } }) }
 }
 
 /** Ask the project's own runner which test files it would run and what it loads with them. */

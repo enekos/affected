@@ -19,7 +19,16 @@ export interface AffectedConfig<Name extends string = string> {
   strict?: boolean
   types?: boolean
   /** How `affected tests` finds test files. */
-  tests?: { readonly runner?: Runner; readonly config?: string }
+  tests?: {
+    readonly runner?: Runner
+    readonly config?: string
+    /**
+     * The app Playwright end-to-end specs load in the browser: a tsconfig, entry files, or
+     * `{ from, inputs }` for assets no import reaches. A change it reaches selects every spec.
+     * Without it, any changed file outside the test directories does.
+     */
+    readonly app?: EntryInput
+  }
 }
 
 /** Type the config file: entry names stay literal, so `r.has('jbos')` is still a type error. */
@@ -96,7 +105,8 @@ export function parseConfig(value: unknown, file: string): AffectedConfig {
   if (types !== undefined && typeof types !== 'boolean') invalid('"types" must be a boolean')
   if (tests !== undefined) {
     if (typeof tests !== 'object' || tests === null) invalid('"tests" must be an object')
-    const { runner, config: runnerConfig, ...rest } = tests as Record<string, unknown>
+    const { runner, config: runnerConfig, app, ...rest } = tests as Record<string, unknown>
+    if (app !== undefined && !entryInput(app)) invalid('"tests.app" must be a path, a list of paths or { from, inputs }')
     if (runner !== undefined && runner !== 'vitest' && runner !== 'jest' && runner !== 'playwright') invalid('"tests.runner" must be "vitest", "jest" or "playwright"')
     if (runnerConfig !== undefined && typeof runnerConfig !== 'string') invalid('"tests.config" must be a path')
     for (const key of Object.keys(rest)) invalid(`unknown key "tests.${key}"`)

@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util'
 import { affected, compareShadow, detectBase, expandGlobs, isGlob, shadowPlan, type Affected, type EntryInput, type EntryPaths, type TraceEdge } from './index.ts'
 import { loadConfig, type AffectedConfig, type Runner } from './config.ts'
 import { detectRunner, discoverTests, testEntries } from './tests.ts'
+import { APP_ENTRY, selectThroughApp, withApp } from './app.ts'
 import { FORMATS, firstRoot, githubOutput, githubSummary, render, selectedPaths, substitute, type Format } from './select.ts'
 
 const usage = `Usage:
@@ -48,7 +49,10 @@ Output:
   --github-summary            Append a Markdown table of hits to $GITHUB_STEP_SUMMARY
   --exit-code                 Exit 0 when an entry is hit, 1 when none is
   --shadow-out <file>         Save the proposed test selection for comparison with a full run
-  --compare-shadow <file> --results <file>   Compare a plan with full Vitest/Jest JSON results
+  --compare-shadow <file> --results <file>   Compare a plan with full Vitest, Jest or Playwright JSON results
+  --order                     With a command: run the hit tests first, then the rest in a second
+                              run. Nothing is skipped; failures in the selection surface sooner.
+                              With --format paths or names: hit entries first, closest first, then the rest
   --help, -h                  Show this help`
 
 class UsageError extends Error {}
@@ -109,12 +113,11 @@ function append(variable: 'GITHUB_OUTPUT' | 'GITHUB_STEP_SUMMARY', text: string)
   appendFileSync(file, text)
 }
 
-function exec(command: readonly string[], testList?: readonly string[]): never {
+function spawn(command: readonly string[], testList?: readonly string[]): number {
   const [program, ...args] = command
   if (!program) fail('missing command after --')
   // Windows resolves pnpm, npx and friends to .cmd shims, which only a shell can start.
   const directory = testList && mkdtempSync(join(tmpdir(), 'affected-run-'))
-  let status: number
   try {
     let argv = args
     if (directory && testList) {
@@ -124,12 +127,27 @@ function exec(command: readonly string[], testList?: readonly string[]): never {
     }
     const child = spawnSync(program, argv, { stdio: 'inherit', shell: process.platform === 'win32' })
     if (child.error) throw child.error
-    status = child.status ?? 1
+    return child.status ?? 1
   } finally {
     if (directory) rmSync(directory, { recursive: true, force: true })
   }
-  process.exit(status)
 }
+
+function exec(command: readonly string[], testList?: readonly string[]): never {
+  process.exit(spawn(command, testList))
+}
+
+function pathsOf(names: readonly string[], entries: Record<string, EntryInput>): string[] {
+  return [...new Set(names.map(name => firstRoot(entries[name] as EntryInput)).filter(path => path !== undefined))]
+}
+
+/** Hit entries first, the shortest chain first, then the rest in declaration order. */
+function ordered(result: Affected): { first: string[]; rest: string[] } {
+  const first = result.entries.filter(entry => entry.hit).sort((a, b) => (a.chain.length || Infinity) - (b.chain.length || Infinity)).map(entry => entry.name)
+  return { first, rest: result.entries.filter(entry => !entry.hit).map(entry => entry.name) }
+}
+
+let suiteResult = (result: Affected) => result
 
 async function main(argv: string[]) {
   const separator = argv.indexOf('--')
@@ -165,6 +183,7 @@ async function main(argv: string[]) {
       'github-output': { type: 'boolean' },
       'github-summary': { type: 'boolean' },
       'exit-code': { type: 'boolean' },
+      order: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -187,6 +206,8 @@ async function main(argv: string[]) {
   }
   if (values['shadow-out'] && (values['exit-code'] || values['github-output'] || command)) fail('--shadow-out cannot gate a full run')
   if (command && (values['exit-code'] || values.format || values.json || values.names)) fail('a command after -- cannot be combined with output flags')
+  if (values.order && !command && !['paths', 'names'].includes(values.format ?? (values.names ? 'names' : ''))) fail('--order needs a command after --, or --format paths or names')
+  if (values.order && values['shadow-out']) fail('--order runs everything; use --shadow-out with the full run instead')
 
   const format = (values.format ?? (values.json ? 'json' : values.names ? 'names' : 'text')) as Format
   if (!FORMATS.includes(format)) fail(`unknown --format "${values.format}"`)
@@ -220,7 +241,7 @@ async function main(argv: string[]) {
       console.error(`affected: ${error instanceof Error ? error.message : String(error)}\naffected: running everything`)
       exec(substitute(full, undefined, undefined))
     }
-    entries = testEntries(suite)
+    entries = withApp(testEntries(suite), suite, config.tests?.app)
     globals.push(...suite.globals)
   } else {
     // A flag entry replaces the config entry of the same name; config and binary CLI agree on this.
@@ -228,6 +249,10 @@ async function main(argv: string[]) {
   }
   if (!Object.keys(entries).length) fail('pass at least one --entry, or add entries to affected.config')
 
+  if (suite) {
+    const discovered = suite
+    suiteResult = result => selectThroughApp(result, discovered)
+  }
   const wantsList = command?.includes('{test-list}')
   if (wantsList && (suite?.runner !== 'playwright' || command?.some(arg => arg === '{files}' || arg === '{names}'))) {
     fail('{test-list} requires Playwright discovery and cannot be mixed with {files} or {names}')
@@ -254,7 +279,7 @@ async function main(argv: string[]) {
 
   let result: Affected
   try {
-    result = affected({
+    result = suiteResult(affected({
       entries,
       ...(base && { base }),
       ...(changed && { changed }),
@@ -266,20 +291,31 @@ async function main(argv: string[]) {
       ...(values.graph && { graph: 'mermaid' }),
       ...(strict && { strict: true }),
       ...(values.trace && { trace: traceEdges(values.trace) }),
-    })
+    }))
   } catch (error) {
     if (!command) throw error
     console.error(`affected: ${error instanceof Error ? error.message : String(error)}\naffected: running everything`)
-    if (wantsList) exec(command, Object.keys(entries))
+    if (wantsList) exec(command, Object.keys(entries).filter(name => name !== APP_ENTRY))
     exec(everything(command))
   }
 
-  if (values['shadow-out'] && suite?.runner === 'playwright') fail('Playwright shadow comparison requires a project-aware results reporter')
-  if (values['shadow-out']) writeAtomic(values['shadow-out'], JSON.stringify(shadowPlan(result, entries)) + '\n')
+  if (values['shadow-out']) writeAtomic(values['shadow-out'], JSON.stringify(shadowPlan(result, entries, process.cwd(), suite ? { runner: suite.runner } : {})) + '\n')
   if (values['github-output']) append('GITHUB_OUTPUT', githubOutput(result, entries))
   if (values['github-summary']) append('GITHUB_STEP_SUMMARY', githubSummary(result, base === 'auto' ? detectBase() : base))
 
   if (values['github-summary'] && result.mermaid) append('GITHUB_STEP_SUMMARY', '\n' + result.mermaid + '\n')
+
+  if (command && values.order) {
+    const { first, rest } = ordered(result)
+    if (!first.length || !rest.length) {
+      console.error(`affected: ${first.length} of ${result.entries.length} entries affected; running everything once`)
+      exec(wantsList ? command : everything(command), wantsList ? Object.keys(entries).filter(name => name !== APP_ENTRY) : undefined)
+    }
+    console.error(`affected: running the ${first.length} affected first, then the other ${rest.length}`)
+    const status = wantsList ? spawn(command, first) : spawn(substitute(command, pathsOf(first, entries), first))
+    const after = wantsList ? spawn(command, rest) : spawn(substitute(command, pathsOf(rest, entries), rest))
+    process.exit(status || after)
+  }
 
   if (command) {
     const hit = result.hit.length
@@ -298,6 +334,17 @@ async function main(argv: string[]) {
     if (suite.files.some(file => paths.has(file.path) && !result.has(file.name ?? file.path))) {
       fail('This selection differs by project. Use --names for a Playwright --test-list file.')
     }
+  }
+  if (format === 'playwright' && !suite) {
+    console.error('affected: Playwright specs load the app through the browser, not through imports, so an app change reaches none of these entries.\n' +
+      'affected: use `affected tests --runner playwright`, or add the app with --global/--input.')
+  }
+  if (values.order) {
+    const { first, rest } = ordered(result)
+    const names = [...first, ...rest]
+    console.log((format === 'names' ? names : pathsOf(names, entries)).join('\n'))
+    if (values['exit-code']) process.exitCode = result.any ? 0 : 1
+    return
   }
   const text = result.mermaid ?? render(result, entries, format, tests)
   if (text) console.log(text)
