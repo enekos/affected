@@ -59,17 +59,36 @@ V8 reports byte ranges with counts, nested by function and block. `affected cove
 file and places the ranges on its syntax:
 
 - A line counts when a statement or expression that can run starts on it. Comments, blank lines, closing
-  punctuation, type declarations and `import` lines are not executable.
+  punctuation and `import` lines are not executable. Neither is TypeScript that a compiler erases:
+  type and ambient declarations, annotations, type arguments, `implements` lists, overload signatures
+  and the type side of `as` and `satisfies`.
 - Each function, method, accessor, arrow function and class static block is a function. An uncalled one
   is listed with its line.
 - Branch arms are the two sides of `if` and `?:`, each `switch` case, the right side of `&&`, `||` and
   `??`. A covered line with an arm that never ran is *partial*.
 - TypeScript run through Node's type stripping maps one to one. Bundled or transpiled code is mapped back
   through its source map, inline or beside the file, and counts land on the original source.
+- Code a bundler removed as unused is not in the bundle's report at all. Add `--all` to count the files
+  it came from as uncovered.
 
 Ignore comments work as in the tools they come from: `/* v8 ignore next */`, `/* c8 ignore start */` …
 `/* c8 ignore stop */`, `/* istanbul ignore if */`, `ignore else`, `ignore file`, and
 `/* node:coverage disable */` … `enable`.
+
+## Vitest and Jest
+
+Both runners compile each file in memory, so Node's own coverage holds nothing that matches the files
+on disk: Vitest leaves no entry for them, and Jest leaves entries for code it rewrote. When the command
+after `--` ends and nothing measured fits, `affected coverage` reads the reports that command wrote
+(`coverage-final.json`, `lcov.info`) and says so; reports older than the run are ignored. Turn the
+runner's coverage on with a `json` or `lcov` reporter:
+
+```sh
+affected coverage --min-diff 80 -- vitest run --coverage --coverage.reporter=json
+affected coverage --min-diff 80 -- jest --coverage --coverageReporters=json
+```
+
+Without such a report the output names the cause instead of reporting every file as stale.
 
 ## Coverage of a diff
 
@@ -118,14 +137,41 @@ To gate only the changed lines of a pull request and leave the rest of the codeb
 
 ## Limits
 
-- Default parameter values: V8 gives no block counts for them, so they produce no branch arms.
+- Default parameter values: V8 gives no block counts for them, so they produce no branch arms. Istanbul
+  instruments them and reports one arm each.
+- A minified bundle maps back approximately: a minifier rewrites statements (`if (a) continue` into a
+  conditional expression) and the arms of the rewritten code are not the arms of the source.
 - V8 keeps block counts only for functions that ran; an uncalled function is uncovered as a whole.
 - Indexed source maps (`sections`) and scripts that are not files (`eval`, `data:` URLs) are skipped.
 - An edit committed in the same second the report was written is not seen as an edit.
 - Only JavaScript and TypeScript are measured. Coverage of code that runs in a browser needs a report in
   one of the formats above.
 
+## Compared with c8, Node and Istanbul
+
+Measured on this repository's own tests (`node --test`, 62 raw V8 files) and on a corpus of branch
+shapes, against c8 11, `node --experimental-test-coverage` and Istanbul through nyc and Vitest:
+
+- **Functions** match Istanbul and c8 one for one.
+- **Branch arms** match Istanbul, except default parameter values (see Limits).
+- **Lines**: no line is covered here and uncovered in c8, or the reverse against Istanbul. c8 and Node
+  count every line a range touches, so they report as covered some lines that never ran: a
+  `} catch {` or `} else {` never entered, the header of a function never called, and lines after an
+  early `return`. They also count comments, blank lines and imports as lines, which raises the
+  percentage of a file with many of them. Here those lines are uncovered, or not lines.
+- **Sources that are not there**: c8 follows a dependency's source map to files the package does not
+  ship and lists them; here the report names the compiled file that exists.
+- **Runs through tsx or an esbuild bundle** give the same report as Node's type stripping, apart from
+  code the bundler removed.
+
 ## Speed
 
 Four V8 reports over TypeScript's own compiler bundle (`_tsc.js`, 6.2 MB, 102,219 executable lines,
 10,885 functions, 64,214 branch arms) take 0.06 s and about 88 MB on an Apple M-series laptop.
+
+Turning raw V8 output into lcov, release build, same input for both tools:
+
+| Input | `affected coverage` | `c8 report` |
+|---|---|---|
+| This repository's tests: 62 raw files, 15 MB | 0.02 s | 0.15 s |
+| 471 files of `node_modules`, one 2.2 MB raw file | 0.05 s | 1.05 s |

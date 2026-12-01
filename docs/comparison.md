@@ -19,3 +19,6 @@ Use **Nx or Turborepo** when you want task orchestration and caching at package 
 does not run tasks. Use **affected** when the unit you care about is smaller than a package (a prompt
 catalog, a test file, a worker entry), when you need the *why*, or when you have no build system at all.
 They also combine: feed `affected --names` into `turbo run --filter`.
+
+`affected coverage` is compared with c8, Node's own coverage and Istanbul in the
+[coverage guide](guides/coverage.html#compared-with-c8-node-and-istanbul).

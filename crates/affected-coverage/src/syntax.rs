@@ -11,7 +11,8 @@ use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, Class, ClassType, ConditionalExpression, Declaration,
     ExportDefaultDeclarationKind, Expression, Function, IfStatement, LogicalExpression, MethodDefinition,
     ModuleDeclaration, ObjectProperty, PropertyDefinition, PropertyKey, Statement, StaticBlock, SwitchStatement,
-    VariableDeclarator,
+    TSAsExpression, TSSatisfiesExpression, TSTypeAnnotation, TSTypeAssertion, TSTypeParameterDeclaration,
+    TSTypeParameterInstantiation, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -305,6 +306,20 @@ fn past_closers(source: &str, start: u32, end: u32) -> Option<u32> {
     Some(start + to_u32(at))
 }
 
+/// [`past_closers`], also past type syntax: `} as const satisfies Shape;` and the lines of a
+/// type written over several say nothing of their own either. `types` is sorted and nothing in it nests.
+fn past_types(source: &str, start: u32, end: u32, types: &[(u32, u32)]) -> Option<u32> {
+    let mut at = start;
+    loop {
+        at = past_closers(source, at, end)?;
+        let before = types.partition_point(|span| span.0 <= at).checked_sub(1);
+        match before.and_then(|before| types.get(before)) {
+            Some(span) if at < span.1 => at = span.1,
+            _ => return Some(at),
+        }
+    }
+}
+
 struct RawUnit {
     start: u32,
     end: u32,
@@ -344,6 +359,8 @@ struct Collector {
     functions: Vec<RawFunction>,
     branches: Vec<RawBranch>,
     function_ends: Vec<u32>,
+    /// Spans of type syntax, which a type stripper blanks: none of it runs.
+    types: Vec<(u32, u32)>,
     pending: Option<Pending>,
     /// Start and slot of the statement being entered, for the `if` that reads its count.
     statement: (u32, u32),
@@ -412,12 +429,23 @@ impl Collector {
             });
         }
 
+        self.types.sort_unstable();
+        // Type arguments lie inside the spans of what holds them: only the outermost count.
+        let mut outer = 0;
+        self.types.retain(|span| {
+            let kept = span.1 > outer;
+            outer = outer.max(span.1);
+            kept
+        });
         let mut owner = Vec::with_capacity(first_code.len());
         let mut line_slot = Vec::with_capacity(first_code.len());
         for (at, code) in first_code.iter().copied().enumerate() {
             let end = lines.range(to_u32(at + 1)).map_or(code, |range| range.1);
             // A line of closing punctuation runs nothing of its own.
-            let probe = (code != NONE && !ignored.contains(code)).then(|| past_closers(source, code, end)).flatten();
+            let probe = (code != NONE && !ignored.contains(code))
+                .then(|| past_types(source, code, end, &self.types))
+                .flatten()
+                .filter(|probe| *probe < end);
             let innermost = probe.and_then(|_| innermost(&units, code));
             owner.push(innermost.unwrap_or(NONE));
             line_slot.push(innermost.and(probe).map_or(NONE, |probe| self.slot(probe, end)));
@@ -553,7 +581,11 @@ impl<'a> Visit<'a> for Collector {
             Declaration::FunctionDeclaration(_) | Declaration::ClassDeclaration(_) => {}
             Declaration::TSNamespaceDeclaration(declaration) if !declaration.declare => {}
             // Types and ambient declarations leave nothing to run.
-            _ => return,
+            _ => {
+                let span = it.span();
+                self.types.push((span.start, span.end));
+                return;
+            }
         }
         walk::walk_declaration(self, it);
     }
@@ -597,6 +629,13 @@ impl<'a> Visit<'a> for Collector {
             if it.r#type == ClassType::ClassDeclaration {
                 self.statement(Span::new(it.span.start, it.body.span.start.saturating_add(1)), it.span.start);
             }
+            if let Some(first) = it.implements.first() {
+                // From the name before it, so the keyword goes too.
+                let before = it.heritage.as_ref().map(|heritage| heritage.span().end);
+                let before = before.or_else(|| it.type_parameters.as_ref().map(|parameters| parameters.span.end));
+                let before = before.or_else(|| it.id.as_ref().map(|id| id.span.end));
+                self.types.push((before.unwrap_or(first.span.start), it.body.span.start));
+            }
             // V8 reports an implicit constructor as a function spanning the class.
             self.function_ends.push(it.span.end);
             walk::walk_class(self, it);
@@ -605,10 +644,11 @@ impl<'a> Visit<'a> for Collector {
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
         let pending = self.pending.take();
-        let Some(body) = &it.body else { return };
-        if it.declare {
+        let Some(body) = it.body.as_ref().filter(|_| !it.declare) else {
+            // An overload or an ambient signature.
+            self.types.push((it.span.start, it.span.end));
             return;
-        }
+        };
         let (pending_name, span) = pending.map_or((None, None), |pending| (pending.name, pending.span));
         let name = it.id.as_ref().map(|id| id.name.as_str().into()).or(pending_name);
         self.function(name, span.unwrap_or(it.span), body.span.start);
@@ -657,15 +697,55 @@ impl<'a> Visit<'a> for Collector {
         if it.declare {
             return;
         }
+        // V8 reports field initialisers as one function per class, from the first field's key to the
+        // end of the last field: its value, or its key when it has none.
         if let Some(value) = &it.value {
-            // V8 reports field initialisers as one function per class; only the value lies inside it.
+            // Only the value lies inside that function.
             let span = value.span();
             self.statement(it.span, span.start);
             self.function_ends.push(span.end);
             self.name_function(key_name(&it.key), value, None);
+        } else {
+            let bare = matches!(
+                it.key,
+                PropertyKey::StaticIdentifier(_)
+                    | PropertyKey::PrivateIdentifier(_)
+                    | PropertyKey::StringLiteral(_)
+                    | PropertyKey::NumericLiteral(_)
+                    | PropertyKey::BigIntLiteral(_)
+            );
+            // A computed key ends at its bracket.
+            self.function_ends.push(it.key.span().end.saturating_add(u32::from(!bare)));
         }
         walk::walk_property_definition(self, it);
         self.pending = None;
+    }
+
+    fn visit_ts_type_annotation(&mut self, it: &TSTypeAnnotation<'a>) {
+        self.types.push((it.span.start, it.span.end));
+    }
+
+    fn visit_ts_type_parameter_declaration(&mut self, it: &TSTypeParameterDeclaration<'a>) {
+        self.types.push((it.span.start, it.span.end));
+    }
+
+    fn visit_ts_type_parameter_instantiation(&mut self, it: &TSTypeParameterInstantiation<'a>) {
+        self.types.push((it.span.start, it.span.end));
+    }
+
+    fn visit_ts_as_expression(&mut self, it: &TSAsExpression<'a>) {
+        self.types.push((it.expression.span().end, it.span.end));
+        self.visit_expression(&it.expression);
+    }
+
+    fn visit_ts_satisfies_expression(&mut self, it: &TSSatisfiesExpression<'a>) {
+        self.types.push((it.expression.span().end, it.span.end));
+        self.visit_expression(&it.expression);
+    }
+
+    fn visit_ts_type_assertion(&mut self, it: &TSTypeAssertion<'a>) {
+        self.types.push((it.span.start, it.expression.span().start));
+        self.visit_expression(&it.expression);
     }
 
     fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
@@ -754,6 +834,30 @@ mod tests {
             syntax.functions.iter().map(|function| (&*function.name, function.line)).collect::<Vec<_>>(),
             [("overload", 15)]
         );
+    }
+
+    #[test]
+    fn type_syntax_does_not_run() {
+        let syntax = syntax(
+            "export function build<\n  T,\n>(\n  input: T,\n): Map<\n  string,\n  T\n> {\n\
+             \x20 interface Local {\n    a: number\n  }\n\
+             \x20 const shape = {\n    a: 1,\n  } as const satisfies Record<\n    string,\n    number\n  >;\n\
+             \x20 const cast = input as\n    unknown as Local;\n\
+             \x20 return new Map<\n    string,\n    T\n  >([[String(shape.a + cast.a), input]]);\n}\n\
+             class Box<T>\n  extends Base<T>\n  implements Iterable<T>,\n    Named\n{\n  private value: T;\n}\n",
+        );
+        assert!(syntax.parsed);
+        assert_eq!(executable(&syntax), [1, 3, 4, 8, 12, 13, 18, 20, 23, 25, 26, 29]);
+    }
+
+    #[test]
+    fn fields_without_a_value_end_the_initialiser_v8_reports() {
+        let source = "class A {\n  a = 1;\n  private value: string;\n}\nclass B { [k]; }\nclass C { static s; }\n";
+        let syntax = syntax(source);
+        let end = |text: &str| u32::try_from(source.find(text).expect("in source") + text.len()).expect("small");
+        for text in ["private value", "[k]", "static s"] {
+            assert!(syntax.function_ends.binary_search(&end(text)).is_ok(), "{text}");
+        }
     }
 
     #[test]

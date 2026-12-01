@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Kind {
@@ -125,6 +126,12 @@ pub(crate) fn discover(cwd: &Path, node_v8_coverage: Option<&str>) -> Vec<Input>
     let mut found = Vec::new();
     search(cwd, SEARCH_DEPTH, &mut found);
     found
+}
+
+/// The reports at and below `cwd` written at or after `since`.
+pub(crate) fn written_since(cwd: &Path, since: SystemTime) -> Vec<PathBuf> {
+    let fresh = |path: &PathBuf| fs::metadata(path).and_then(|file| file.modified()).is_ok_and(|at| at >= since);
+    discover(cwd, None).into_iter().map(|input| input.path).filter(fresh).collect()
 }
 
 fn search(directory_path: &Path, depth: usize, found: &mut Vec<Input>) {

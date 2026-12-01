@@ -24,7 +24,8 @@ use crate::sourcemap::SourceMap;
 use crate::syntax::Syntax;
 use crate::text::{NONE, to_u32, utf16_len};
 
-pub(crate) const CHANGED: &str = "the file changed after coverage was recorded";
+pub(crate) const CHANGED: &str =
+    "what ran is not the file as it is now: it changed since, or ran compiled without a source map";
 pub(crate) const EDITED: &str = "the file was edited after coverage was recorded";
 pub(crate) const RECOMPILE: &str = "the file changed after it was compiled";
 
@@ -264,12 +265,24 @@ impl<'a> V8<'a> {
     /// The script was compiled from other files: each probe is looked up through the map.
     fn mapped(&self, path: &Path, map: &SourceMap, line_lengths: Option<&[u32]>) -> Vec<Target> {
         let Some(directory) = path.parent() else { return Vec::new() };
-        let starts = match line_lengths {
-            Some(lengths) if !lengths.is_empty() => line_starts(lengths.iter().copied()),
-            _ => match fs::read_to_string(path) {
-                Ok(generated) => line_starts(generated.split(['\n', '\u{2028}', '\u{2029}']).map(utf16_len)),
-                Err(_) => return Vec::new(),
-            },
+        let generated: Option<Vec<u16>> = fs::read_to_string(path).ok().map(|text| text.encode_utf16().collect());
+        let breaks = |unit: &u16| matches!(*unit, 0x0A | 0x2028 | 0x2029);
+        let (starts, generated) = match (line_lengths, generated) {
+            (Some(lengths), generated) if !lengths.is_empty() => {
+                let length = lengths.iter().fold(to_u32(lengths.len() - 1), |sum, length| sum.saturating_add(*length));
+                // Only the text Node measured says what its positions point at.
+                (line_starts(lengths.iter().copied()), generated.filter(|text| to_u32(text.len()) == length))
+            }
+            (_, Some(text)) => (line_starts(text.split(breaks).map(|line| to_u32(line.len()))), Some(text)),
+            (_, None) => return Vec::new(),
+        };
+        // Bundlers map a token to the blank before it, which V8 counts with what came before.
+        let token = |mut offset: u32| {
+            let blank = |unit: &u16| matches!(*unit, 0x09 | 0x0A | 0x0D | 0x20);
+            while generated.as_ref().and_then(|text| text.get(offset as usize)).is_some_and(blank) {
+                offset += 1;
+            }
+            offset
         };
         let mut taken = FxHashSet::default();
         let mut targets = Vec::new();
@@ -288,7 +301,7 @@ impl<'a> V8<'a> {
                     let start = syntax.position16(&source.text, probe.offset);
                     let bound = syntax.position16(&source.text, probe.bound);
                     let (line, column) = map.generated(to_u32(index), start, bound)?;
-                    starts.get(line as usize)?.checked_add(column)
+                    starts.get(line as usize)?.checked_add(column).map(token)
                 })
                 .map(|offset| offset.unwrap_or(NONE))
                 .collect();

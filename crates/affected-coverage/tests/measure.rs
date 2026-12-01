@@ -218,9 +218,40 @@ export const describe = (shape: Named): string =>
   shape.name.length > 0 ? shape.name : 'unnamed';
 ",
     );
-    project.write("test/shape.mjs", "import { area } from '../src/shape.ts';\narea({ sides: 4 }, 2);\n");
+    // A field with a type and no value is all V8 sees of the class's initialiser.
+    project.write(
+        "src/box.ts",
+        "\
+export class Box<T>
+  implements Iterable<T>
+{
+  private value: T;
+  constructor(value: T) {
+    this.value = value;
+  }
+  [Symbol.iterator](): Iterator<
+    T
+  > {
+    return [this.value][Symbol.iterator]();
+  }
+}
+
+export const TABLE = {
+  one: 1,
+} as const satisfies Record<string, number>;
+",
+    );
+    project.write(
+        "test/shape.mjs",
+        "import { area } from '../src/shape.ts';\nimport { Box } from '../src/box.ts';\narea({ sides: 4 }, 2);\nnew Box(1);\n",
+    );
     project.node("test/shape.mjs");
     let report = project.measure(&project.options());
+
+    let boxed = file(&report, "src/box.ts");
+    assert_eq!(boxed.stale, None);
+    assert_eq!(lines(boxed), [(1, 1), (3, 1), (5, 1), (6, 1), (8, 0), (10, 0), (11, 0), (15, 1), (16, 1)]);
+    assert_eq!(functions(boxed), [("constructor", 1), ("(anonymous)", 0)]);
 
     let shape = file(&report, "src/shape.ts");
     assert_eq!(shape.stale, None);
@@ -233,8 +264,11 @@ export const describe = (shape: Named): string =>
 fn follows_source_maps_back_to_the_source() {
     let project = Project::new();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mapped");
-    for name in ["src/lib.ts", "dist/lib.js", "dist/lib.js.map"] {
-        project.write(&format!("mapped/{name}"), &fs::read_to_string(fixture.join(name)).unwrap());
+    // The fixture keeps the compiled output under `compiled/`: the repository ignores `dist`.
+    for (from, to) in
+        [("src/lib.ts", "src/lib.ts"), ("compiled/lib.js", "dist/lib.js"), ("compiled/lib.js.map", "dist/lib.js.map")]
+    {
+        project.write(&format!("mapped/{to}"), &fs::read_to_string(fixture.join(from)).unwrap());
     }
     project.write("mapped/package.json", "{\"type\":\"commonjs\"}\n");
     project.write(
@@ -252,6 +286,77 @@ fn follows_source_maps_back_to_the_source() {
     let hit: Vec<u32> = lib.lines.iter().filter(|line| line.hits > 0).map(|line| line.line).collect();
     assert_eq!(hit, [1, 2, 3, 11, 12, 13, 15, 16, 17, 20]);
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn reads_a_bundle_where_tokens_are_mapped_to_the_blank_before_them() {
+    let project = Project::new();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bundled");
+    for (from, to) in [
+        ("src/loop.js", "src/loop.js"),
+        ("src/main.js", "src/main.js"),
+        ("compiled/main.mjs", "dist/main.mjs"),
+        ("compiled/main.mjs.map", "dist/main.mjs.map"),
+    ] {
+        project.write(&format!("bundled/{to}"), &fs::read_to_string(fixture.join(from)).unwrap());
+    }
+    project.node("bundled/dist/main.mjs");
+    let report = project.measure(&project.options());
+
+    assert_eq!(paths(&report), ["bundled/src/loop.js", "bundled/src/main.js"]);
+    let looped = file(&report, "bundled/src/loop.js");
+    assert_eq!(looped.stale, None);
+    // What the bundler shook out never ran and is not held against the run.
+    assert_eq!(lines(looped), [(1, 1), (2, 1), (3, 1), (4, 3), (5, 2), (7, 1)]);
+    assert_eq!(branches(looped), [(4, "if", &[1, 2][..]), (7, "cond-expr", &[0, 1][..])]);
+    assert_eq!(functions(looped), [("evens", 1)]);
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_command_whose_runner_hides_its_code_from_node_is_read_from_its_own_report() {
+    let project = Project::new();
+    project.commit();
+    // Nothing of the project is loaded, as under a runner that keeps the code in its own workers.
+    project.write("test/quiet.mjs", "console.log('ran');\n");
+    let unseen = project.cli("--base none -- node test/quiet.mjs");
+    assert_eq!(unseen.code, 0, "{}", unseen.stderr);
+    assert!(unseen.stdout.contains("Coverage of 0 files"), "{}", unseen.stdout);
+    assert!(unseen.stdout.contains("turn on the runner's coverage"), "{}", unseen.stdout);
+    assert!(!unseen.stdout.contains("check the paths"), "{}", unseen.stdout);
+
+    project.write(
+        "test/reports.mjs",
+        "import { mkdirSync, writeFileSync } from 'node:fs';\n\
+         mkdirSync('coverage', { recursive: true });\n\
+         writeFileSync('coverage/lcov.info', 'SF:src/math.js\\nDA:2,4\\nDA:15,0\\nend_of_record\\n');\n",
+    );
+    let read = project.cli("--base none --format json -- node test/reports.mjs");
+    assert_eq!(read.code, 0, "{}", read.stderr);
+    let json: serde_json::Value = serde_json::from_str(&read.stdout).unwrap();
+    assert_eq!(json["files"][0]["path"], "src/math.js");
+    assert_eq!(json["totals"]["lines"], serde_json::json!({ "covered": 1, "total": 2 }));
+    assert!(read.stderr.contains("read the reports the command wrote"), "{}", read.stderr);
+
+    // A report from an earlier run says nothing of this one.
+    let old = fs::File::options().write(true).open(project.path().join("coverage/lcov.info")).unwrap();
+    old.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    let stale = project.cli("--base none -- node test/quiet.mjs");
+    assert!(stale.stdout.contains("Coverage of 0 files"), "{}", stale.stdout);
+
+    // Jest's way: the file is loaded, but as text the runner rewrote in memory.
+    project.write(
+        "test/rewrites.mjs",
+        "import { readFileSync } from 'node:fs';\n\
+         import { Script } from 'node:vm';\n\
+         const file = new URL('../src/plain.cjs', import.meta.url).pathname;\n\
+         const text = '(function (module) {' + readFileSync(file, 'utf8') + '\\n})';\n\
+         new Script(text, { filename: file }).runInThisContext()({});\n",
+    );
+    project.write("src/plain.cjs", "function one() {\n  return 1;\n}\nmodule.exports = { one };\n");
+    let rewritten = project.cli("--base none -- node test/rewrites.mjs");
+    assert!(rewritten.stdout.contains("ran compiled without a source map"), "{}", rewritten.stdout);
+    assert!(rewritten.stdout.contains("turn on the runner's coverage"), "{}", rewritten.stdout);
 }
 
 #[test]

@@ -34,6 +34,7 @@ pub use report::{
     BranchHits, Counter, DiffFile, DiffReport, FileReport, Format, FunctionHits, LineHits, Report, Totals, Unknown,
 };
 
+pub(crate) const NO_FILE: &str = "the reports are about no file here: check the paths in them, or --include";
 pub(crate) const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -182,7 +183,7 @@ pub fn measure(options: &Options) -> Result<Report, Error> {
     };
     let built = resolve::build(&ingested.evidence, &plan);
     if built.files.is_empty() {
-        warnings.push("the reports are about no file here: check the paths in them, or --include".to_owned());
+        warnings.push(NO_FILE.to_owned());
     }
 
     let mut totals = Totals::default();

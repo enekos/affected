@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../src/loop.js", "../src/main.js"],
+  "sourcesContent": ["export function evens(limit) {\n  const out = [];\n  for (let i = 0; i < limit; i++) {\n    if (i % 2) continue;\n    out.push(i);\n  }\n  return out.length > 5 ? 'many' : out;\n}\n\nexport function shaken() {\n  return 'never bundled';\n}\n", "import { evens } from './loop.js';\n\nevens(3);\n"],
+  "mappings": ";AAAO,SAAS,MAAM,OAAO;AAC3B,QAAM,MAAM,CAAC;AACb,WAAS,IAAI,GAAG,IAAI,OAAO,KAAK;AAC9B,QAAI,IAAI,EAAG;AACX,QAAI,KAAK,CAAC;AAAA,EACZ;AACA,SAAO,IAAI,SAAS,IAAI,SAAS;AACnC;;;ACLA,MAAM,CAAC;",
+  "names": []
+}

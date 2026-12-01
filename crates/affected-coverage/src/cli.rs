@@ -5,11 +5,12 @@ use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
 
 use lexopt::ValueExt as _;
 use lexopt::prelude::{Long, Short, Value};
 
-use crate::{Base, Counter, Error, Format, Options, Report, measure};
+use crate::{Base, Counter, Error, Format, NO_FILE, Options, Report, detect, measure};
 
 pub const USAGE: &str = "\
 Usage: affected coverage [reports…] [options] [-- <command>…]
@@ -39,6 +40,12 @@ Options:
   --cwd <dir>              Run as if started in <dir>
   -h, --help               Show this help
 ";
+
+/// Said when a command ran and Node's coverage places nothing on the project's files.
+const UNSEEN: &str = "Node's own coverage holds nothing that matches the files here. Vitest and Jest run code \
+                      they compile in memory: turn on the runner's coverage with a json or lcov reporter, and its \
+                      report is read when the command ends";
+const READ: &str = "Node's own coverage holds nothing that matches the files here: read the reports the command wrote";
 
 #[expect(missing_debug_implementations, reason = "holds closures")]
 pub struct Env<'a> {
@@ -215,6 +222,8 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>, env: &Env<'_>) -> Resu
     };
 
     let mut outcome = Outcome::default();
+    // Timestamps of files are coarser than the clock.
+    let started = SystemTime::now().checked_sub(Duration::from_secs(1));
     let recorded = if command.is_empty() {
         None
     } else {
@@ -237,12 +246,25 @@ pub fn run(arguments: impl IntoIterator<Item = OsString>, env: &Env<'_>) -> Resu
         Some(directory)
     };
     let report = measure(&options);
+    let ran = recorded.is_some();
     drop(recorded);
-    let report = match report {
+    let mut report = match report {
         // A command that recorded nothing has its own failure to show.
         Err(Error::Input(_) | Error::NoInput) if outcome.code != 0 => return Ok(outcome),
         report => report?,
     };
+    if ran && report.files.iter().all(|file| file.stale.is_some()) {
+        // Vitest and Jest run the code under test where Node's own coverage does not see it.
+        let written = started.map(|started| detect::written_since(&options.cwd, started)).unwrap_or_default();
+        if written.is_empty() {
+            report.warnings.retain(|warning| warning != NO_FILE);
+            report.warnings.push(UNSEEN.to_owned());
+        } else {
+            options.inputs = written;
+            report = measure(&options)?;
+            report.warnings.push(READ.to_owned());
+        }
+    }
 
     outcome.stdout = report.render(format, files).map_err(|error| Error::Input(error.to_string()))?;
     if let Some(path) = lcov_out {
