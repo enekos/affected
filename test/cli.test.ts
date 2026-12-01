@@ -90,7 +90,7 @@ test('runner formats select exactly the hit files, or nothing', t => {
   write({ 'src/c.ts': 'export const c = 2' })
   assert.equal(run([...args, '-f', 'paths']).stdout, 'src/[id].test.ts\nsrc/c.test.ts\n')
   assert.equal(run([...args, '-f', 'jest']).stdout, '--passWithNoTests\n--runTestsByPath\nsrc/[id].test.ts\nsrc/c.test.ts\n')
-  assert.equal(run([...args, '-f', 'playwright']).stdout, '--pass-with-no-tests\nsrc/\\[id\\]\\.test\\.ts$\nsrc/c\\.test\\.ts$\n')
+  assert.equal(run([...args, '-f', 'playwright']).stdout, '--pass-with-no-tests\n(^|[\\\\/])src[\\\\/]\\[id\\]\\.test\\.ts$\n(^|[\\\\/])src[\\\\/]c\\.test\\.ts$\n')
   assert.equal(run([...args, '-f', 'yaml']).status, 2)
   assert.deepEqual(runnerArgs('vitest', ['a.test.ts']), ['--passWithNoTests', 'a.test.ts'])
 })
@@ -265,6 +265,7 @@ test('Mermaid bounds fan-out while the JSON report keeps the whole selection', t
 test('real Playwright collection preserves project identity, transitive setup and teardown, and global hooks', async t => {
   const { root, run } = repo(t, {
     'package.json': '{"devDependencies":{"@playwright/test":"*"}}',
+    '.gitignore': 'node_modules/\ntest-results/\n',
     'playwright.config.cjs': `module.exports = {
       testDir: './specs', globalSetup: ['./first.cjs', './second.cjs'],
       projects: [{name: 'seed', testMatch: /seed.spec.js/, teardown: 'cleanup'},
@@ -304,6 +305,8 @@ test('real Playwright collection preserves project identity, transitive setup an
   const actual = execFileSync(process.execPath, [require.resolve('@playwright/test/cli'), 'test', '--list', '--test-list', list], { cwd: root, encoding: 'utf8' })
   assert.match(actual, /\[private\] .*shared.spec.js/)
   assert.doesNotMatch(actual, /\[public\]/)
+  // An untracked file outside the test directory could be app code and would select every spec.
+  rmSync(list)
   rmSync(join(root, 'specs/seed.spec.js'))
   const deleted = run(['tests', '-b', 'HEAD', '--names'])
   assert.equal(deleted.status, 0, deleted.stderr)
@@ -325,4 +328,76 @@ test('real Playwright collection preserves project identity, transitive setup an
   assert.match(fallback.stderr, /running everything/)
   assert.match(fallback.stdout, /4 passed/)
   assert.match(fallback.stdout, /\[public\]/)
+})
+
+async function linkPlaywright(root: string) {
+  const { symlinkSync } = await import('node:fs')
+  const { createRequire } = await import('node:module')
+  const require = createRequire(import.meta.url)
+  mkdirSync(join(root, 'node_modules/@playwright'), { recursive: true })
+  symlinkSync(dirname(require.resolve('@playwright/test/package.json')), join(root, 'node_modules/@playwright/test'), 'junction')
+  return require.resolve('@playwright/test/cli')
+}
+
+const spec = (imports: string) => `${imports}const {test}=require('@playwright/test'); test('example',()=>{})`
+
+test('an app change selects every end-to-end spec; a page object selects the specs importing it', async t => {
+  const { root, write, run } = repo(t, {
+    'package.json': '{"devDependencies":{"@playwright/test":"*"}}',
+    'playwright.config.cjs': "module.exports = { testDir: './e2e', projects: [{ name: 'chromium' }] }",
+    'e2e/buy.spec.js': spec("require('./pages/cart');"),
+    'e2e/login.spec.js': spec(''),
+    'e2e/pages/cart.js': '',
+    'src/main.js': "require('./button')",
+    'src/button.js': "exports.label = 'Buy'",
+    'README.md': '',
+  })
+  await linkPlaywright(root)
+  const names = (...args: string[]) => {
+    const result = run(['tests', '--names', ...args])
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim().split('\n').filter(Boolean)
+  }
+  assert.deepEqual(names('-c', 'src/button.js'), ['[chromium] › buy.spec.js', '[chromium] › login.spec.js'])
+  assert.deepEqual(names('-c', 'e2e/pages/cart.js'), ['[chromium] › buy.spec.js'])
+  assert.deepEqual(names('-c', 'e2e/login.spec.js'), ['[chromium] › login.spec.js'])
+  assert.deepEqual(names('-c', 'README.md'), ['[chromium] › buy.spec.js', '[chromium] › login.spec.js'], 'unknown app: anything outside e2e/')
+  const why = run(['tests', '-c', 'src/button.js'])
+  assert.match(why.stdout, /login\.spec\.js +← src\/button\.js/)
+
+  write({ 'affected.config.json': JSON.stringify({ tests: { app: { from: 'src/main.js', inputs: ['public/**'] } } }) })
+  assert.deepEqual(names('-c', 'README.md'), [])
+  assert.deepEqual(names('-c', 'public/logo.svg'), ['[chromium] › buy.spec.js', '[chromium] › login.spec.js'])
+  const chain = JSON.parse(run(['tests', '-c', 'src/button.js', '--json']).stdout).entries[1]
+  assert.deepEqual(chain.chain, ['e2e/login.spec.js', 'src/main.js', 'src/button.js'])
+  assert.equal(chain.reason, 'app')
+  assert.equal(JSON.parse(run(['tests', '-c', 'src/button.js', '--json']).stdout).entries.length, 2, 'the app is not an entry')
+  assert.deepEqual(names('-c', 'e2e/pages/cart.js'), ['[chromium] › buy.spec.js'])
+
+  const glob = run(['-e', 'e2e/*.spec.js', '-c', 'src/button.js', '-f', 'playwright'])
+  assert.match(glob.stderr, /load the app through the browser/)
+})
+
+test('component tests select through imports and treat the template as setup', async t => {
+  const { root, run } = repo(t, {
+    'package.json': '{"devDependencies":{"@playwright/test":"*"}}',
+    // Stands in for `defineConfig` from @playwright/experimental-ct-react, which is not installed here.
+    'playwright-ct.config.cjs': "// @playwright/experimental-ct-react\nmodule.exports = { testDir: './src' }",
+    'playwright/index.js': "require('../src/theme')",
+    'playwright/index.html': '<div id="root"></div>',
+    'src/theme.js': '',
+    'src/button.js': '',
+    'src/card.js': '',
+    'src/button.spec.js': spec("require('./button');"),
+    'src/card.spec.js': spec("require('./card');"),
+  })
+  await linkPlaywright(root)
+  const names = (file: string) => {
+    const result = run(['tests', '--runner-config', 'playwright-ct.config.cjs', '--names', '-c', file])
+    assert.equal(result.status, 0, result.stderr)
+    return result.stdout.trim().split('\n').filter(Boolean)
+  }
+  assert.deepEqual(names('src/button.js'), ['[] › button.spec.js'])
+  assert.equal(names('src/theme.js').length, 2)
+  assert.equal(names('playwright/index.html').length, 2)
 })

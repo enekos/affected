@@ -6,7 +6,7 @@ export interface PlaywrightInventory {
   sharedDeclaration?: string
   config?: string
   hooks: string[]
-  projects: { name: string; dir: string; dependencies: string[]; teardown?: string; files: string[] }[]
+  projects: { name: string; dir: string; dependencies: string[]; teardown?: string; templateDir?: string; files: string[] }[]
 }
 
 // The public reporter config exposes only the first global hook of each kind.
@@ -35,7 +35,9 @@ export default class InventoryReporter implements Reporter {
         if (file.allTests().some(test => test.location.file !== path)) sharedDeclaration ??= path
         return path
       })
-      return { name: project.name, dir: project.testDir, dependencies: project.dependencies, ...(project.teardown && { teardown: project.teardown }), files }
+      const templateDir = (project.use as { ctTemplateDir?: unknown }).ctTemplateDir
+      return { name: project.name, dir: project.testDir, dependencies: project.dependencies, ...(project.teardown && { teardown: project.teardown }),
+        ...(typeof templateDir === 'string' && { templateDir }), files }
     })
     const inventory: PlaywrightInventory = { root: config.rootDir, ...(sharedDeclaration && { sharedDeclaration }), ...(config.configFile && { config: config.configFile }), hooks: globalHooks(config), projects }
     writeFileSync(output, JSON.stringify(inventory))

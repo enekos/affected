@@ -8,6 +8,7 @@ import { parseArgs } from 'node:util'
 import { affected, compareShadow, detectBase, expandGlobs, isGlob, shadowPlan, type Affected, type EntryInput, type EntryPaths, type TraceEdge } from './index.ts'
 import { loadConfig, type AffectedConfig, type Runner } from './config.ts'
 import { detectRunner, discoverTests, testEntries } from './tests.ts'
+import { APP_ENTRY, selectThroughApp, withApp } from './app.ts'
 import { FORMATS, firstRoot, githubOutput, githubSummary, render, selectedPaths, substitute, type Format } from './select.ts'
 
 const usage = `Usage:
@@ -131,6 +132,8 @@ function exec(command: readonly string[], testList?: readonly string[]): never {
   process.exit(status)
 }
 
+let suiteResult = (result: Affected) => result
+
 async function main(argv: string[]) {
   const separator = argv.indexOf('--')
   const command = separator === -1 ? undefined : argv.slice(separator + 1)
@@ -220,7 +223,7 @@ async function main(argv: string[]) {
       console.error(`affected: ${error instanceof Error ? error.message : String(error)}\naffected: running everything`)
       exec(substitute(full, undefined, undefined))
     }
-    entries = testEntries(suite)
+    entries = withApp(testEntries(suite), suite, config.tests?.app)
     globals.push(...suite.globals)
   } else {
     // A flag entry replaces the config entry of the same name; config and binary CLI agree on this.
@@ -228,6 +231,10 @@ async function main(argv: string[]) {
   }
   if (!Object.keys(entries).length) fail('pass at least one --entry, or add entries to affected.config')
 
+  if (suite) {
+    const discovered = suite
+    suiteResult = result => selectThroughApp(result, discovered)
+  }
   const wantsList = command?.includes('{test-list}')
   if (wantsList && (suite?.runner !== 'playwright' || command?.some(arg => arg === '{files}' || arg === '{names}'))) {
     fail('{test-list} requires Playwright discovery and cannot be mixed with {files} or {names}')
@@ -254,7 +261,7 @@ async function main(argv: string[]) {
 
   let result: Affected
   try {
-    result = affected({
+    result = suiteResult(affected({
       entries,
       ...(base && { base }),
       ...(changed && { changed }),
@@ -266,11 +273,11 @@ async function main(argv: string[]) {
       ...(values.graph && { graph: 'mermaid' }),
       ...(strict && { strict: true }),
       ...(values.trace && { trace: traceEdges(values.trace) }),
-    })
+    }))
   } catch (error) {
     if (!command) throw error
     console.error(`affected: ${error instanceof Error ? error.message : String(error)}\naffected: running everything`)
-    if (wantsList) exec(command, Object.keys(entries))
+    if (wantsList) exec(command, Object.keys(entries).filter(name => name !== APP_ENTRY))
     exec(everything(command))
   }
 
@@ -298,6 +305,10 @@ async function main(argv: string[]) {
     if (suite.files.some(file => paths.has(file.path) && !result.has(file.name ?? file.path))) {
       fail('This selection differs by project. Use --names for a Playwright --test-list file.')
     }
+  }
+  if (format === 'playwright' && !suite) {
+    console.error('affected: Playwright specs load the app through the browser, not through imports, so an app change reaches none of these entries.\n' +
+      'affected: use `affected tests --runner playwright`, or add the app with --global/--input.')
   }
   const text = result.mermaid ?? render(result, entries, format, tests)
   if (text) console.log(text)

@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 
 - Discover project-qualified Playwright specs and their setup dependencies, and execute the selection with `--test-list {test-list}`.
 - Runtime diffs narrow side-effect-free leaf changes through named and star re-exports on both revisions.
+- Playwright end-to-end specs are selected by any change to the app under test (`tests.app`; by default any changed file outside the test directories), since they load it through the browser and import graph alone reported them unaffected. Component-testing configs select through imports, with the template's `index.*` as a root and `index.html` as a global.
+- `--format playwright` anchors each filter at a path separator, so `a.spec.ts` no longer also runs `xa.spec.ts`, and warns that glob entries have no app under test.
 
 ## [0.2.0] - 2026-11-27
 
