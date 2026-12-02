@@ -129,7 +129,9 @@ A stale file shows in its own section with the reason. `--allow-stale` places th
 
 `--format github` prints annotations on the uncovered changed lines, `--github-summary` appends a table
 to the job summary, `--format markdown` prints the same table for a pull request comment, and
-`--lcov-out coverage/lcov.info` writes a tracefile for services that take one. The checkout needs the
+`--lcov-out coverage/lcov.info` writes a tracefile for services that take one. To keep a pull request comment with the
+coverage of changed lines and the tests the change reaches, use the
+[coverage Action](ci.html#coverage-comment-on-pull-requests). The checkout needs the
 base commit, as for `affected`: see [CI](ci.html).
 
 To gate only the changed lines of a pull request and leave the rest of the codebase alone, use

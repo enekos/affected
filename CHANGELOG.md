@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 - `affected coverage` measures line, function and branch coverage from raw V8 output, Istanbul JSON or lcov, or from a command it runs (`affected coverage -- node --test`). `--base` reports coverage of the changed lines, with files no test loaded counted as uncovered; `--min-lines`, `--min-functions`, `--min-branches` and `--min-diff` gate on it. Bundled code maps back through source maps, counts recorded against an older version of a file are withdrawn, and `--format json|lcov|github|markdown` and `--lcov-out` write it out. Under Vitest and Jest, which hide the code they run from Node, the report the runner wrote is read instead. `coverage()` in the API.
+- GitHub Action `enekos/affected/coverage@v0` keeps one pull request comment up to date with the coverage of the changed lines, totals against minimums, and the blast radius: tests reached, per changed file, with links to changed lines no test ran, why each test was reached and the impact diagram. It runs a test command or reads reports from other jobs (sharded runs), writes the job summary, annotates uncovered changed lines, and fails on a failed command or an unmet minimum after commenting.
 - Pull requests report new Semgrep Rust findings in GitHub Actions. Changes to the scan workflow and pushes to `main` run a full scan.
 
 ## [0.3.0] - 2026-11-29

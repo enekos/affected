@@ -55,6 +55,105 @@ To only decide whether a job runs, leave `run` empty and use the outputs:
         if: contains(fromJSON(steps.affected.outputs.affected), 'prompts')
 ```
 
+## Coverage comment on pull requests
+
+`enekos/affected/coverage@v0` keeps one comment on the pull request up to date with the coverage of the
+changed lines and the change's blast radius: how many tests it reaches, through which changed files, and
+which changed lines no test ran.
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - uses: enekos/affected/coverage@v0
+        with:
+          run: pnpm vitest run --coverage --coverage.reporter=json
+          min-diff: 80
+```
+
+The comment holds:
+
+- a headline with the coverage of changed lines, and ❌ when a minimum is not met;
+- lines, functions and branches against their minimums;
+- the blast radius: tests reached out of all tests, then one row per changed file with the tests it
+  reaches, its changed lines that ran, and links to those that did not. A file with code that no test
+  reaches is flagged `0 ⚠️`;
+- folded: why each test was reached, the impact diagram, functions in changed files that were never
+  called, and stale reports.
+
+The same report goes to the job summary, and changed lines no test ran are annotated on the diff. A
+failed test command or an unmet minimum fails the step after the comment is written.
+
+| Input | Default | |
+|---|---|---|
+| `run` | | Test command to run and measure, as a bash command line. For Jest and Vitest, turn on the runner's coverage with a `json` or `lcov` reporter. |
+| `reports` | | Instead of `run`: reports to read, such as the artifacts of sharded test jobs. Counts for the same file add up. |
+| `min-diff`, `min-lines`, `min-functions`, `min-branches` | | Minimum percentages. |
+| `coverage-args` | | Extra `affected coverage` flags, such as `--exclude **/generated/**`. |
+| `selection` | `tests` | Entries for the blast radius: `tests` asks Vitest or Jest, `config` uses `affected.config.*` or `-e` flags in `selection-args`, `none` leaves it out. |
+| `selection-args` | | Extra `affected` flags for the blast radius, such as `--runner jest` or `-e 'src/**/*.test.ts'`. |
+| `graph` | `true` | Fold the impact diagram into the comment. |
+| `key` | `default` | Tells one comment from another on the same pull request, such as one per package. |
+| `title` | `Coverage` | Heading of the comment. |
+| `comment`, `summary`, `annotations` | `true` | Turn each output off. |
+| `pull-request` | the event's | Pull request to comment on, for a `workflow_run` workflow. |
+| `token` | `github.token` | Needs `pull-requests: write`. A pull request from a fork gets a read-only token: the report then stays in the job summary. |
+| `base`, `working-directory`, `fetch`, `version` | | As for `enekos/affected@v0`. |
+
+Outputs: `diff`, `lines`, `functions`, `branches` (percentages), `tests-hit`, `tests-total` and
+`comment-url`. Both sides compare commits (`--committed`), so files a job writes into the checkout are
+not changes.
+
+### Sharded test jobs
+
+When tests run across several jobs, have each upload its report and comment from one job after them:
+
+```yaml
+jobs:
+  test:
+    strategy:
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      # checkout, install …
+      - run: pnpm jest --shard=${{ matrix.shard }}/3 --coverage --coverageReporters=json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: coverage/coverage-final.json
+
+  coverage:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # checkout, install: the blast radius asks the test runner for its files
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - uses: enekos/affected/coverage@v0
+        with:
+          reports: ${{ runner.temp }}/coverage
+          min-diff: 80
+```
+
+Istanbul reports name files by absolute path, and every job checks out to the same directory, so the
+reports line up with the checkout. Keep `if: always()` off the coverage job unless a partial report is
+wanted when a shard fails.
+
 ## Diagram the changes in a pull request
 
 Run `affected --base origin/main -e 'src/**/*.test.ts' --graph mermaid` to print a fenced Markdown diagram. Supply your own named entries to show app or package impact. Paste the output in a PR, or add `--github-summary` in the Node CLI to append it to the job summary. The JS API accepts `graph: 'mermaid'` and returns the Markdown in `result.mermaid`.
