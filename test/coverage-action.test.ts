@@ -90,6 +90,8 @@ test('a huge report folds its detail away to fit a comment', () => {
     selection: { changed: many, entries: many.map(path => entry(`${path}.test.ts`, [path], [`${path}.test.ts`, path])) } })
   assert.ok(big.length <= 65_000, String(big.length))
   assert.match(big, /\| … \| \| \| 2950 more files \|/)
+  assert.match(renderReport({ title: 'C', key: 'k', minimums: {}, coverage: undefined, selection: { changed: ['a.ts'],
+    entries: Array.from({ length: 1200 }, (_, i) => entry(`t${i}.test.ts`, ['a.ts'], [`t${i}.test.ts`, 'a.ts'])) } }), /\| `a\.ts` \| 1,200 \|/)
 })
 
 test('helpers: percentages round down, minimums, blast radius, annotations', () => {
