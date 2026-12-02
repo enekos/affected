@@ -45,7 +45,8 @@ The command's output goes to stderr, so stdout holds only the report. Its exit c
 | lcov (`lcov.info`) | most tools | Lines, plus `FN` and `BRDA` records when present |
 
 Name files or directories, mixed freely; counts for the same file add up across reports and across the
-processes of one run. With nothing named, the command reads the directory `NODE_V8_COVERAGE` points to,
+processes of one run. A named directory without reports of its own is searched below, so a directory of
+downloaded CI artifacts with one folder per job can be named as a whole. With nothing named, the command reads the directory `NODE_V8_COVERAGE` points to,
 then coverage directories at and below the working directory.
 
 Raw V8 output lists everything a process loaded. Tests, mocks, config files, declaration files,

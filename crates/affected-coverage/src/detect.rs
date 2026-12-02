@@ -99,10 +99,11 @@ pub(crate) fn directory(directory: &Path) -> Vec<Input> {
     of_kind(traces, Kind::Lcov)
 }
 
-/// The reports `path` stands for: itself, or what its directory holds.
+/// The reports `path` stands for: itself, or what its directory and the directories below it hold.
 pub(crate) fn explicit(path: &Path) -> Result<Vec<Input>, String> {
     if path.is_dir() {
-        let found = directory(path);
+        let mut found = Vec::new();
+        tree(path, SEARCH_DEPTH, &mut found);
         return if found.is_empty() { Err(format!("no coverage reports in '{}'", path.display())) } else { Ok(found) };
     }
     if !path.is_file() {
@@ -134,6 +135,28 @@ pub(crate) fn written_since(cwd: &Path, since: SystemTime) -> Vec<PathBuf> {
     discover(cwd, None).into_iter().map(|input| input.path).filter(fresh).collect()
 }
 
+/// The reports of a directory someone named, such as downloaded CI artifacts with one directory per
+/// job: a directory's own reports, else those of the directories below it.
+fn tree(directory_path: &Path, depth: usize, found: &mut Vec<Input>) {
+    let here = directory(directory_path);
+    if !here.is_empty() {
+        found.extend(here);
+        return;
+    }
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory_path) else { return };
+    let mut below: Vec<PathBuf> =
+        entries.filter_map(Result::ok).map(|entry| entry.path()).filter(|path| path.is_dir()).collect();
+    below.sort_unstable();
+    for path in below {
+        if path.file_name().and_then(|name| name.to_str()).is_some_and(|name| !NEVER_SEARCHED.contains(&name)) {
+            tree(&path, depth - 1, found);
+        }
+    }
+}
+
 fn search(directory_path: &Path, depth: usize, found: &mut Vec<Input>) {
     let Ok(entries) = fs::read_dir(directory_path) else { return };
     let mut below: Vec<PathBuf> =
@@ -153,7 +176,7 @@ fn search(directory_path: &Path, depth: usize, found: &mut Vec<Input>) {
 mod tests {
     use std::fs;
 
-    use super::{Kind, directory, discover, sniff};
+    use super::{Kind, directory, discover, explicit, sniff};
 
     #[test]
     fn reports_are_told_apart_by_how_they_start() {
@@ -190,5 +213,21 @@ mod tests {
         fs::create_dir_all(dir.path().join("node_modules/x/coverage")).expect("mkdir");
         fs::write(dir.path().join("node_modules/x/coverage/lcov.info"), "SF:a.js\n").expect("write");
         assert_eq!(discover(dir.path(), None).len(), 1);
+    }
+
+    #[test]
+    fn a_named_directory_reads_the_reports_below_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for shard in ["coverage-1/server", "coverage-1/web", "coverage-2/web"] {
+            fs::create_dir_all(dir.path().join(shard)).expect("mkdir");
+            fs::write(dir.path().join(shard).join("coverage-final.json"), r#"{"/a.js":{"statementMap":{}}}"#)
+                .expect("write");
+        }
+        fs::create_dir_all(dir.path().join("coverage-2/node_modules/x")).expect("mkdir");
+        fs::write(dir.path().join("coverage-2/node_modules/x/lcov.info"), "SF:a.js\n").expect("write");
+        let found = explicit(dir.path()).expect("reports");
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().all(|input| input.kind == Kind::Istanbul));
+        assert!(explicit(&dir.path().join("coverage-2/node_modules/missing")).is_err());
     }
 }
