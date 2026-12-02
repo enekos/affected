@@ -102,8 +102,9 @@ The same graph decides more than which unit tests to run. Each item brings a new
 - [ ] **Stories (open TurboSnap).** Each Storybook story file is an entry; output the affected stories for
       Chromatic, Lost Pixel, Playwright CT or Loki. Chromatic charges for this, and nothing open does it at
       file precision for every bundler.
-- [x] **Coverage.** `affected coverage` reads raw V8 output, Istanbul JSON and lcov, and reports coverage
-      of the changed lines. It is the reader the next item needs.
+- [x] **Coverage** (0.4.0). `affected coverage` reads raw V8 output, Istanbul JSON and lcov, and reports
+      coverage of the changed lines; `enekos/affected/coverage@v0` puts it, with the blast radius, in a pull
+      request comment. It is the reader the next item needs.
 - [ ] **E2E through observed edges.** Unit tests import app code; Playwright specs don't. Learn
       spec-to-source edges from V8 coverage of a nightly full run, store them as traced edges (the format
       already on main), and select specs from them. Expire learned edges per file blob, and run everything
