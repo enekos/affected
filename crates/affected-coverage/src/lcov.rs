@@ -1,5 +1,6 @@
 //! lcov tracefiles: read as evidence, and written from a report.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -45,21 +46,24 @@ pub(crate) fn parse(text: &str) -> Vec<(String, Positional)> {
     let mut records = Vec::new();
     let mut name: Option<&str> = None;
     let mut record = Positional::default();
-    let mut declared: FxHashMap<&str, u32> = FxHashMap::default();
+    let mut declared: FxHashMap<&str, VecDeque<u32>> = FxHashMap::default();
     let mut called: Vec<(&str, u64)> = Vec::new();
     let mut arms: FxHashMap<(u32, &str), Vec<&str>> = FxHashMap::default();
     for line in text.lines() {
         let line = line.trim();
         if line == "end_of_record" {
+            // FNDA identifies functions only by name. Node emits same-named functions
+            // in declaration order, including a zero count for each uncalled function.
             for (function, hits) in called.drain(..) {
-                if let Some(line) = declared.get(function) {
-                    let total = record.functions.entry((*line, function.into())).or_default();
-                    *total = total.saturating_add(hits);
+                if let Some(lines) = declared.get_mut(function) {
+                    let line = if lines.len() > 1 { lines.pop_front() } else { lines.front().copied() };
+                    if let Some(line) = line {
+                        let total = record.functions.entry((line, function.into())).or_default();
+                        *total = total.saturating_add(hits);
+                    }
                 }
             }
-            for (function, line) in declared.drain() {
-                record.functions.entry((line, function.into())).or_default();
-            }
+            declared.clear();
             arms.clear();
             if let Some(name) = name.take() {
                 records.push((name.to_owned(), std::mem::take(&mut record)));
@@ -85,7 +89,8 @@ pub(crate) fn parse(text: &str) -> Vec<(String, Positional)> {
                     _ => rest,
                 };
                 if let Some(line) = number(Some(line)) {
-                    declared.insert(name, line);
+                    declared.entry(name).or_default().push_back(line);
+                    record.functions.entry((line, name.into())).or_default();
                 }
             }
             "FNDA" => {
@@ -174,6 +179,15 @@ pub(crate) fn write(files: &[FileReport]) -> String {
 #[cfg(test)]
 mod tests {
     use super::parse;
+
+    #[test]
+    fn repeated_function_names_keep_their_own_lines_and_call_counts() {
+        let records = parse("SF:src/a.ts\nFN:2,run\nFN:4,run\nFN:6,unused\nFNDA:0,run\nFNDA:3,run\nend_of_record\n");
+        let [(_, file)] = records.as_slice() else { panic!("expected one file") };
+        assert_eq!(file.functions.get(&(2, "run".into())), Some(&0));
+        assert_eq!(file.functions.get(&(4, "run".into())), Some(&3));
+        assert_eq!(file.functions.get(&(6, "unused".into())), Some(&0));
+    }
 
     #[test]
     fn records_sum_what_they_repeat() {
