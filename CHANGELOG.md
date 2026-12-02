@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
 - `affected coverage` measures line, function and branch coverage from raw V8 output, Istanbul JSON or lcov, or from a command it runs (`affected coverage -- node --test`). `--base` reports coverage of the changed lines, with files no test loaded counted as uncovered; `--min-lines`, `--min-functions`, `--min-branches` and `--min-diff` gate on it. Bundled code maps back through source maps, counts recorded against an older version of a file are withdrawn, and `--format json|lcov|github|markdown` and `--lcov-out` write it out. Under Vitest and Jest, which hide the code they run from Node, the report the runner wrote is read instead. `coverage()` in the API.
 - GitHub Action `enekos/affected/coverage@v0` keeps one pull request comment up to date with the coverage of the changed lines, totals against minimums, and the blast radius: tests reached, per changed file, with links to changed lines no test ran, why each test was reached and the impact diagram. It runs a test command or reads reports from other jobs (sharded runs), writes the job summary, annotates uncovered changed lines, and fails on a failed command or an unmet minimum after commenting.
 - Pull requests report new Semgrep Rust findings in GitHub Actions. Changes to the scan workflow and pushes to `main` run a full scan.
@@ -55,7 +57,8 @@ First release.
 - CLI `--json`, `--names`, `--github-output`, `--exit-code`, stdin changed lists.
 - Prebuilt binaries for macOS (arm64, x64), Linux (x64, arm64; glibc and musl) and Windows x64.
 
-[Unreleased]: https://github.com/enekos/affected/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/enekos/affected/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/enekos/affected/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/enekos/affected/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/enekos/affected/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/enekos/affected/releases/tag/v0.1.0
