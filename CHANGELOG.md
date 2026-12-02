@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Adding or removing a standalone npm v2/v3 lockfile in a subdirectory selects entries that reach that directory on either side of the diff.
+- `affected coverage` counts runtime re-exports as executable lines and preserves separate LCOV function counts for same-named functions declared on different lines.
+
 ## [0.4.0] - 2026-12-02
 
 - `affected coverage` measures line, function and branch coverage from raw V8 output, Istanbul JSON or lcov, or from a command it runs (`affected coverage -- node --test`). `--base` reports coverage of the changed lines, with files no test loaded counted as uncovered; `--min-lines`, `--min-functions`, `--min-branches` and `--min-diff` gate on it. Bundled code maps back through source maps, counts recorded against an older version of a file are withdrawn, and `--format json|lcov|github|markdown` and `--lcov-out` write it out. Under Vitest and Jest, which hide the code they run from Node, the report the runner wrote is read instead. `coverage()` in the API.
