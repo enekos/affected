@@ -592,6 +592,20 @@ impl<'a> Visit<'a> for Collector {
 
     fn visit_module_declaration(&mut self, it: &ModuleDeclaration<'a>) {
         match it {
+            ModuleDeclaration::ExportAllDeclaration(declaration) if !declaration.export_kind.is_type() => {
+                self.statement(declaration.span, declaration.span.start);
+            }
+            ModuleDeclaration::ExportFromDeclaration(declaration) if !declaration.export_kind.is_type() => {
+                if declaration.specifiers.is_empty() || declaration.specifiers.iter().any(|s| !s.export_kind.is_type())
+                {
+                    self.statement(declaration.span, declaration.span.start);
+                    for specifier in &declaration.specifiers {
+                        if specifier.export_kind.is_type() {
+                            self.types.push((specifier.span.start, specifier.span.end));
+                        }
+                    }
+                }
+            }
             ModuleDeclaration::ExportDefaultDeclaration(declaration) => {
                 if !matches!(
                     declaration.declaration,

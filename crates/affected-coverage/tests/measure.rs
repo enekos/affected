@@ -473,6 +473,25 @@ fn honours_ignore_comments_and_filters() {
 }
 
 #[test]
+fn diff_coverage_counts_runtime_re_exports_in_a_barrel() {
+    let project = Project::new();
+    project.commit();
+    project.write("src/index.ts", "export * from './math.js'\nexport { sign } from './math.js'\n");
+    project.write("src/types.ts", "export type * from './other'\nexport { type Result } from './other'\n");
+    project.write("coverage/lcov.info", "SF:src/index.ts\nDA:1,1\nDA:2,0\nend_of_record\n");
+    let report = project.measure(&Options {
+        inputs: vec!["coverage/lcov.info".into()],
+        base: Base::Named("HEAD".to_owned()),
+        ..project.options()
+    });
+    let changes = report.diff.unwrap();
+    assert!(!changes.files.iter().any(|f| f.path == "src/types.ts"));
+    let file = changes.files.iter().find(|f| f.path == "src/index.ts").unwrap();
+    assert_eq!(file.covered, 1);
+    assert_eq!(file.uncovered, [(2, 2)]);
+}
+
+#[test]
 fn reads_lcov_and_istanbul_reports() {
     let project = Project::new();
     project.write(
