@@ -232,7 +232,7 @@ function radiusSection(input) {
       tests ? '|---|--:|--:|---|' : '|---|--:|---|')
     for (const row of rows.slice(0, FILE_ROWS)) {
       // A changed file with code that no test reaches is the finding worth seeing first.
-      const reach = row.tests === 0 && row.missing ? '0 ⚠️' : String(row.tests ?? '')
+      const reach = row.tests === 0 && row.missing ? '0 ⚠️' : row.tests?.toLocaleString('en-US') ?? ''
       lines.push(tests
         ? `| ${code(row.path)} | ${reach} | ${row.measured || '—'} | ${row.cell} |`
         : `| ${code(row.path)} | ${row.measured || '—'} | ${row.cell} |`)
