@@ -1,0 +1,39 @@
+name: Coverage
+
+# Runs the coverage Action from this checkout, with the CLI built from it, on this repository's own tests.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      # Shallow on purpose: the Action fetches the base and deepens to the fork point.
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: git config --global user.email ci@localhost && git config --global user.name CI
+      - uses: ./coverage
+        env:
+          AFFECTED_BIN: node ${{ github.workspace }}/dist/cli.js
+        with:
+          run: node --test test/*.test.ts
+          selection: config
+          selection-args: -e test/*.test.ts
+          # The tests create throwaway repositories; only this one's sources count.
+          coverage-args: --include src/** --include action/**

@@ -137,6 +137,16 @@ npx affected coverage --min-diff 80 -- node --test
 It also reads Istanbul JSON and lcov, maps bundled code back through source maps, and withdraws counts
 recorded against an older version of a file. [Coverage guide →](https://enekos.github.io/affected/guides/coverage.html)
 
+On pull requests, `enekos/affected/coverage@v0` keeps one comment up to date with the coverage of the
+changed lines, the tests the change reaches and the changed lines no test ran:
+
+```yaml
+- uses: enekos/affected/coverage@v0
+  with:
+    run: pnpm vitest run --coverage --coverage.reporter=json
+    min-diff: 80
+```
+
 ## Checking a CI selection
 
 Use `--strict` to include entries with unresolved imports. Each diagnostic names the file and revision. npm (v2/v3), pnpm (v6/v9) and Yarn Berry lockfiles select entries that import a changed dependency, including transitive and peer updates. Yarn classic and Bun lockfiles, unknown lockfile versions, and changes to lockfile settings, overrides or patches select every entry.
