@@ -469,6 +469,41 @@ fn npm_lockfile_follows_transitive_consumers_and_falls_back_without_a_comparable
 }
 
 #[test]
+fn added_or_removed_standalone_npm_lock_selects_entries_reaching_its_package() {
+    let lock = "tools/package-lock.json";
+    let contents =
+        r#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"a":"1"}},"node_modules/a":{"version":"1"}}}"#;
+    let repo = Repo::new(&[
+        ("tools/package.json", r#"{"dependencies":{"a":"1"}}"#),
+        ("tools/run.js", "import 'a'"),
+        ("caller.js", "import './tools/run.js'"),
+        ("unrelated.js", "export const version = 1"),
+    ]);
+    let options = Options::new(repo.path())
+        .entry("caller", Entry::Files(vec!["caller.js".into()]))
+        .entry("unrelated", Entry::Files(vec!["unrelated.js".into()]))
+        .base("main");
+    let check = || {
+        let report = analyze(&options).unwrap();
+        assert_eq!(report.entries[0].hits, [lock]);
+        assert!(!report.entries[1].is_hit());
+    };
+    repo.write(&[(lock, contents)]);
+    check();
+    repo.commit("add nested lock");
+    repo.remove(lock);
+    check();
+    // Workspace installs can resolve outside this directory. Retain the broad fallback.
+    let workspace_lock = contents.replace(r#""dependencies":"#, r#""workspaces":["../shared"],"dependencies":"#);
+    repo.write(&[(lock, &workspace_lock)]);
+    repo.commit("workspace lock");
+    repo.remove(lock);
+    assert!(analyze(&options).unwrap().entries.iter().all(EntryReport::is_hit));
+    repo.write(&[(lock, "invalid")]);
+    assert!(analyze(&options).unwrap().entries.iter().all(EntryReport::is_hit));
+}
+
+#[test]
 fn expand_lists_unignored_files_relative_to_cwd() {
     let repo = Repo::new(&[
         (".gitignore", "dist/\n"),

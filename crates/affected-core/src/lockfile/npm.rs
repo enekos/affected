@@ -109,6 +109,27 @@ fn consumers(packages: &Packages, other: &Packages, lock: &Path) -> Option<BTree
     Some(nodes)
 }
 
+/// A standalone install cannot put dependencies in a sibling package. Only narrow a
+/// missing-side fallback when the surviving lock describes one complete local install.
+pub(super) fn added_or_removed_standalone(head: &impl Source, base: &impl Source, path: &Path) -> bool {
+    let absent = |result: std::io::Result<_>| result.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    let known = if absent(head.symlink_metadata(path)) {
+        packages(base, path)
+    } else if absent(base.symlink_metadata(path)) {
+        packages(head, path)
+    } else {
+        None
+    };
+    known.is_some_and(|packages| {
+        packages.iter().all(|(location, record)| {
+            (location.is_empty() || location.starts_with("node_modules/"))
+                && !location.split('/').any(|part| part == "..")
+                && record.get("link").is_none()
+                && record.get("workspaces").is_none()
+        }) && consumers(&packages, &Packages::new(), path).is_some()
+    })
+}
+
 /// The dependency nodes whose installed closure differs between the two revisions; `None`
 /// when either revision has no comparable lockfile.
 pub(super) fn changed(head: &impl Source, base: &impl Source, path: &Path) -> Option<BTreeSet<PathBuf>> {

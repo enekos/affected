@@ -347,7 +347,7 @@ fn analyze_trees(
     for (_, entry) in entries {
         ensure_exists(entry, head.source(), base.as_ref().map(Walker::source))?;
     }
-    let locks = lockfile::compare(head.source(), base.as_ref().map(Walker::source), &changed);
+    let locks = lockfile::compare(root, head.source(), base.as_ref().map(Walker::source), &changed);
     changed.extend(graph::changed_dependencies(head.source(), base.as_ref().map(Walker::source), &changed));
     // Another repository's lockfile and manifests say nothing about what is installed here.
     changed.extend(foreign.iter().cloned());
@@ -469,6 +469,16 @@ fn report(
                 };
                 hits.insert(relative(cwd, path));
                 consider(chain, reason, Some(side), steps);
+            }
+        }
+        for lock in &locks.scoped {
+            if let Some(dir) = lock.parent()
+                && let Some(file) = graph.files.iter().find(|p| p.starts_with(dir))
+                && let Some(mut chain) = graph.chain(file)
+            {
+                hits.insert(relative(cwd, lock));
+                chain.push(lock.clone());
+                consider(chain, "lockfile", Some(side), vec![]);
             }
         }
         for (node, lock) in &locks.dependencies {

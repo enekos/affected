@@ -2,7 +2,8 @@
 //!
 //! Each supported lockfile is read on both revisions. A dependency an importer declares is
 //! changed when its own resolution differs, or when anything it transitively reaches does.
-//! A lockfile that cannot be read or understood on either side selects every entry.
+//! An incomparable lockfile selects every entry, scoped to its directory for an added or
+//! removed standalone npm install.
 mod npm;
 mod pnpm;
 mod yaml;
@@ -19,6 +20,8 @@ use crate::source::Source;
 #[derive(Default)]
 pub(crate) struct Impact {
     pub broad: BTreeSet<PathBuf>,
+    /// An added or removed standalone npm install, invalidating consumers inside its directory.
+    pub scoped: BTreeSet<PathBuf>,
     /// Pairs of (dependency node, changed lockfile).
     pub dependencies: BTreeSet<(PathBuf, PathBuf)>,
 }
@@ -159,11 +162,18 @@ fn precise(
     Some(changed.into_iter().map(|(dir, name)| dependency_node(&manifest(root, dir), name)).collect())
 }
 
-pub(crate) fn compare(head: &impl Source, base: Option<&impl Source>, changed: &[PathBuf]) -> Impact {
+pub(crate) fn compare(root: &Path, head: &impl Source, base: Option<&impl Source>, changed: &[PathBuf]) -> Impact {
     let mut result = Impact::default();
     for path in changed {
         let comparison = match path.file_name().and_then(|p| p.to_str()) {
-            Some("package-lock.json" | "npm-shrinkwrap.json") => base.and_then(|b| npm::changed(head, b, path)),
+            Some("package-lock.json" | "npm-shrinkwrap.json") => {
+                if path.parent() != Some(root) && base.is_some_and(|b| npm::added_or_removed_standalone(head, b, path))
+                {
+                    result.scoped.insert(path.clone());
+                    continue;
+                }
+                base.and_then(|b| npm::changed(head, b, path))
+            }
             Some("pnpm-lock.yaml" | "pnpm-lock.yml") => base.and_then(|b| precise(head, b, path, pnpm::resolution)),
             Some("yarn.lock") => base.and_then(|b| precise(head, b, path, yarn::resolution)),
             Some("bun.lock" | "bun.lockb") => None,
