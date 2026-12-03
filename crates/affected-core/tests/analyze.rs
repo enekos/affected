@@ -486,7 +486,7 @@ fn added_or_removed_standalone_npm_lock_selects_entries_reaching_its_package() {
     let check = || {
         let report = analyze(&options).unwrap();
         assert_eq!(report.entries[0].hits, [lock]);
-        assert!(!report.entries[1].is_hit());
+        assert!(!report.entries[1].is_hit(), "changed {:?}: {:?}", report.changed, report.entries[1]);
     };
     repo.write(&[(lock, contents)]);
     check();
