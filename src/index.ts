@@ -195,7 +195,7 @@ function toNative({ cwd, entries, base, changed, uncommitted, types, globals, st
   return {
     cwd: cwd ?? process.cwd(),
     entries: Object.entries<EntryInput>(entries).map(toNativeEntry),
-    ...(base !== undefined && { base: base === 'auto' ? detectBase() : base }),
+    ...(base !== undefined && { base: base === 'auto' ? detectBase(process.env, cwd ?? process.cwd()) : base }),
     ...(changed !== undefined && { changed: [...changed] }),
     ...(uncommitted !== undefined && { uncommitted }),
     ...(types !== undefined && { types }),
@@ -210,9 +210,10 @@ function toNative({ cwd, entries, base, changed, uncommitted, types, globals, st
 
 /**
  * The base `base: 'auto'` stands for: `AFFECTED_BASE`, else the target branch of the pull
- * or merge request CI is building, else `origin/HEAD`.
+ * or merge request CI is building, else the layer below the checked-out branch of a
+ * `gh stack` stack, else `origin/HEAD`.
  */
-export function detectBase(env: NodeJS.ProcessEnv = process.env): string {
+export function detectBase(env: NodeJS.ProcessEnv = process.env, cwd: string = process.cwd()): string {
   if (env.AFFECTED_BASE) return env.AFFECTED_BASE
   const target =
     env.GITHUB_BASE_REF ||
@@ -220,7 +221,7 @@ export function detectBase(env: NodeJS.ProcessEnv = process.env): string {
     env.BUILDKITE_PULL_REQUEST_BASE_BRANCH ||
     env.BITBUCKET_PR_DESTINATION_BRANCH ||
     env.SYSTEM_PULLREQUEST_TARGETBRANCH?.replace(/^refs\/heads\//, '')
-  return target ? `origin/${target}` : 'origin/HEAD'
+  return target ? `origin/${target}` : (native.stackParent(cwd) ?? 'origin/HEAD')
 }
 
 /**

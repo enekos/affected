@@ -176,6 +176,13 @@ pub fn expand(cwd: String, include: Vec<String>, exclude: Vec<String>) -> Result
         .map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
 }
 
+/// The ref below the checked-out branch of a `gh stack` stack, if it is in one.
+#[napi]
+#[must_use]
+pub fn stack_parent(cwd: String) -> Option<String> {
+    affected_core::stack_parent(cwd.as_ref())
+}
+
 #[derive(Debug)]
 pub struct Analysis(Options, bool);
 

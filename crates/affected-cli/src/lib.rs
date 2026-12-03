@@ -127,7 +127,8 @@ pub fn options(args: &Args, config: Option<Config>, context: Context<'_>) -> Res
         options = options.entry(name, Entry::from_paths(entry.paths.into_iter().map(PathBuf::from).collect()));
     }
     if let Some(base) = base {
-        options = options.base(if base == "auto" { detect_base(context.env) } else { base });
+        let base = if base == "auto" { detect_base(context.env, &options.cwd) } else { base };
+        options = options.base(base);
     }
     if let Some(changed) = changed {
         options = options.changed(changed);

@@ -40,8 +40,10 @@ impl FileSystem for Disk {
     fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {
         self.0.metadata(path)
     }
+    /// On Windows the resolver reports a missing file as an HRESULT whose kind is not
+    /// `NotFound`; std's error for the same path keeps the kind callers match on.
     fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
-        self.0.symlink_metadata(path)
+        self.0.symlink_metadata(path).map_err(|error| fs::symlink_metadata(path).err().unwrap_or(error))
     }
     fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
         self.0.read_link(path)
