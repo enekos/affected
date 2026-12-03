@@ -71,7 +71,7 @@
   },
   "devDependencies": {
     "@napi-rs/cli": "3.11.1",
-    "@types/node": "^24.19.4",
+    "@types/node": "^26.6.11",
     "typescript": "7.0.2"
   },
   "packageManager": "pnpm@10.34.9",
