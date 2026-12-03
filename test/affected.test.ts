@@ -118,7 +118,18 @@ test("base 'auto' follows the CI's pull request target", () => {
   assert.equal(detectBase({ GITHUB_BASE_REF: 'main' }), 'origin/main')
   assert.equal(detectBase({ CI_MERGE_REQUEST_TARGET_BRANCH_NAME: 'develop' }), 'origin/develop')
   assert.equal(detectBase({ SYSTEM_PULLREQUEST_TARGETBRANCH: 'refs/heads/main' }), 'origin/main')
-  assert.equal(detectBase({}), 'origin/HEAD')
+  assert.equal(detectBase({}, tmpdir()), 'origin/HEAD')
+})
+
+test("base 'auto' outside CI is the layer below in a gh stack", t => {
+  const { root } = repo(t, { 'a.ts': 'export const a = 1' })
+  const stack = { trunk: { branch: 'main' }, branches: [{ branch: 'one' }, { branch: 'two' }] }
+  writeFileSync(join(root, '.git/gh-stack'), JSON.stringify({ schemaVersion: 1, stacks: [stack] }))
+  execFileSync('git', ['-C', root, 'switch', '-qc', 'one'])
+  assert.equal(detectBase({}, root), 'origin/main')
+  execFileSync('git', ['-C', root, 'switch', '-qc', 'two'])
+  assert.equal(detectBase({}, root), 'one')
+  assert.equal(detectBase({ GITHUB_BASE_REF: 'one' }, root), 'origin/one')
 })
 
 test('the CLI lists hit names and writes GitHub outputs', t => {

@@ -67,6 +67,31 @@ impl Git {
         }
     }
 
+    /// The commit `revision` names.
+    pub(crate) fn resolve(&self, revision: &str) -> Result<String, Error> {
+        let output = self.run(&["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")])?;
+        Ok(String::from_utf8_lossy(&output).trim().to_owned())
+    }
+
+    /// Of `since_fork`, the paths that also differ from `base` itself. A path that differs
+    /// from the fork point but not from `base` came in with `base`, not with this branch:
+    /// a squash-merged lower layer of a stack keeps the old fork point and would otherwise
+    /// count every file that layer touched.
+    pub(crate) fn still_different(
+        &self,
+        base: &str,
+        fork: &str,
+        since_fork: Vec<PathBuf>,
+        uncommitted: bool,
+    ) -> Result<Vec<PathBuf>, Error> {
+        let tip = self.resolve(base)?;
+        if tip == fork {
+            return Ok(since_fork);
+        }
+        let since_tip = self.changed_since(&tip, uncommitted)?;
+        Ok(since_fork.into_iter().filter(|path| since_tip.binary_search(path).is_ok()).collect())
+    }
+
     /// Paths changed between `commit` and the working tree, plus untracked files.
     pub(crate) fn changed_since(&self, commit: &str, uncommitted: bool) -> Result<Vec<PathBuf>, Error> {
         let mut changed: Vec<PathBuf> = if uncommitted {

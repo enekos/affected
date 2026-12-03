@@ -109,7 +109,7 @@ entry), `-i <entry>=<glob>` (hits one), `--github-output`, `--github-summary`, a
 | Option | | |
 |---|---|---|
 | `entries` | `Record<name, string \| string[] \| { from, inputs }>` | A `tsconfig.json` (its `files` + `include` and every project it `references`, resolved with its `paths`, `extends` and `customConditions`), or source files resolved with their nearest tsconfig. `inputs` are globs whose changes hit the entry although no import reaches them. |
-| `base` | `string` | Compare against the merge base of this ref and `HEAD`. `'auto'` uses `AFFECTED_BASE`, else the CI target branch (GitHub, GitLab, Buildkite, Bitbucket, Azure), else `origin/HEAD`. |
+| `base` | `string` | Compare against the merge base of this ref and `HEAD`. `'auto'` uses `AFFECTED_BASE`, else the CI target branch (GitHub, GitLab, Buildkite, Bitbucket, Azure), else the layer below in a `gh stack` stack, else `origin/HEAD`. Files that no longer differ from the base's tip (a squash-merged lower layer) are not counted. |
 | `changed` | `string[]` | The changed files. Required without `base`; with `base`, overrides git's list. |
 | `cwd` | `string` | Paths in and out are relative to it. Default `process.cwd()`. |
 | `uncommitted` | `boolean` | With `base`, count uncommitted and untracked files. Default `true`. |

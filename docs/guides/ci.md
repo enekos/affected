@@ -244,8 +244,18 @@ when an entry is hit, `1` when none is, and `2` on an error — never treat `2` 
 `--base auto` (or `base: 'auto'`) resolves, in order: `AFFECTED_BASE`, `GITHUB_BASE_REF`,
 `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, `BUILDKITE_PULL_REQUEST_BASE_BRANCH`,
 `BITBUCKET_PR_DESTINATION_BRANCH`, `SYSTEM_PULLREQUEST_TARGETBRANCH` — each as `origin/<branch>` — and
-falls back to `origin/HEAD`. On pushes to `main` set `AFFECTED_BASE` to the previous commit (for example
+falls back to the layer below the checked-out branch when [`gh stack`](https://github.com/github/gh-stack)
+tracks it (the local branch, else `origin/<branch>`, skipping merged and deleted layers), then to
+`origin/HEAD`. On pushes to `main` set `AFFECTED_BASE` to the previous commit (for example
 `${{ github.event.before }}`).
+
+### Stacked pull requests
+
+Each layer's pull request targets the branch below it, so in CI `GITHUB_BASE_REF` already names the
+right base, and locally `--base auto` finds it from `gh stack`. When a lower layer is squash-merged,
+the next pull request is retargeted to the trunk while its fork point still predates the squash. A
+changed file therefore counts only when it differs from both the fork point and the base's tip: the
+files a merge into the base would change.
 
 ## Inputs no import reveals
 

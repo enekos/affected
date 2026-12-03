@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Stacked pull requests. Outside CI, `--base auto` compares a `gh stack` layer with the layer below it, not the trunk, so it selects what that layer's pull request changes. With any base, a file counts as changed only when it still differs from the base's tip: once a lower layer is squash-merged and the pull request retargets the trunk, the lower layer's files no longer count. Only files a merge would change are counted.
 - Adding or removing a standalone npm v2/v3 lockfile in a subdirectory selects entries that reach that directory on either side of the diff.
 - `affected coverage` counts runtime re-exports as executable lines and preserves separate LCOV function counts for same-named functions declared on different lines.
 

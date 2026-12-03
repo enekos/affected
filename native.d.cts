@@ -107,3 +107,6 @@ export interface NativeTraceEdge {
   to: string
   revision?: string
 }
+
+/** The ref below the checked-out branch of a `gh stack` stack, if it is in one. */
+export declare function stackParent(cwd: string): string | null

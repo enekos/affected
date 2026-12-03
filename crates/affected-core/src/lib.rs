@@ -13,6 +13,7 @@ mod lockfile;
 mod manifest;
 mod mermaid;
 mod source;
+mod stack;
 mod tsconfig;
 
 use std::path::{Component, Path, PathBuf};
@@ -26,6 +27,7 @@ pub use links::{Link, LinkFrom, Repo};
 use oxc_resolver::FileSystem;
 use rayon::prelude::*;
 use source::{Disk, GitTree, Source};
+pub use stack::stack_parent;
 
 /// Where an entry's import graph starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,9 +258,15 @@ pub fn analyze(options: &Options) -> Result<Report, Error> {
         (Some(_), None) => return Err(Error::NotARepository(cwd)),
         (None, _) => None,
     };
-    let mut changed: Vec<PathBuf> = match (&options.changed, &fork_point, &git) {
-        (Some(changed), _, _) => changed.iter().map(|path| absolute(&cwd, path)).collect(),
-        (None, Some(commit), Some(git)) => git.changed_since(commit, options.uncommitted)?,
+    let since_fork = match (&options.changed, &fork_point, &git) {
+        (None, Some(commit), Some(git)) => Some(git.changed_since(commit, options.uncommitted)?),
+        _ => None,
+    };
+    let mut changed: Vec<PathBuf> = match (&options.changed, &since_fork, &options.base, &fork_point, &git) {
+        (Some(changed), ..) => changed.iter().map(|path| absolute(&cwd, path)).collect(),
+        (None, Some(since_fork), Some(base), Some(commit), Some(git)) => {
+            git.still_different(base, commit, since_fork.clone(), options.uncommitted)?
+        }
         _ => return Err(Error::NoChanges),
     };
     changed.sort();
@@ -266,10 +274,11 @@ pub fn analyze(options: &Options) -> Result<Report, Error> {
 
     let base_tree = match (&fork_point, &git) {
         (Some(commit), Some(git)) => {
-            let differs = if options.changed.is_none() && options.uncommitted {
-                changed.iter().cloned().collect()
-            } else {
-                git.changed_since(commit, true)?.into_iter().collect()
+            // Every path that differs from the fork point is read from it, including those
+            // `still_different` dropped from `changed`.
+            let differs = match since_fork {
+                Some(since_fork) if options.uncommitted => since_fork.into_iter().collect(),
+                _ => git.changed_since(commit, true)?.into_iter().collect(),
             };
             Some(GitTree::load(git, commit, differs)?)
         }
@@ -291,7 +300,9 @@ pub fn analyze(options: &Options) -> Result<Report, Error> {
             (Some(files), _) => files.iter().map(|file| absolute(&path, file)).collect(),
             (None, Some(base)) => {
                 let git = Git::discover(&path).ok_or_else(|| Error::NotARepository(path.clone()))?;
-                git.changed_since(&git.merge_base(base)?, options.uncommitted)?
+                let fork = git.merge_base(base)?;
+                let since_fork = git.changed_since(&fork, options.uncommitted)?;
+                git.still_different(base, &fork, since_fork, options.uncommitted)?
             }
             (None, None) => Vec::new(),
         };

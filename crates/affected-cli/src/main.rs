@@ -24,7 +24,6 @@ fn main() -> ExitCode {
 /// `affected coverage …`: its own arguments, its own usage.
 fn coverage(arguments: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     let var = |name: &str| std::env::var(name).ok();
-    let base = || affected_cli::detect_base(var);
     let cwd = match std::env::current_dir() {
         Ok(cwd) => cwd,
         Err(error) => {
@@ -32,6 +31,8 @@ fn coverage(arguments: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let here = cwd.clone();
+    let base = || affected_cli::detect_base(var, &here);
     let outcome = affected_coverage::cli::main(arguments, &affected_coverage::cli::Env { cwd, var: &var, base: &base });
     eprint!("{}", outcome.stderr);
     match print(&outcome.stdout) {

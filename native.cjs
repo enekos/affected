@@ -840,3 +840,4 @@ module.exports.analyzeAsync = nativeBinding.analyzeAsync
 module.exports.coverageCli = nativeBinding.coverageCli
 module.exports.expand = nativeBinding.expand
 module.exports.measureCoverage = nativeBinding.measureCoverage
+module.exports.stackParent = nativeBinding.stackParent

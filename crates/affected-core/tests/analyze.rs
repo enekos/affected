@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use affected_core::{Entry, EntryReport, Link, LinkFrom, Options, Repo as Checkout, analyze, expand};
+use affected_core::{Entry, EntryReport, Link, LinkFrom, Options, Repo as Checkout, analyze, expand, stack_parent};
 use tempfile::TempDir;
 
 struct Repo {
@@ -884,4 +884,70 @@ fn linked_template_symlinks_reach_their_contents() {
             .link(Link::new(LinkFrom::Files("src/app.ts".into()), [target]));
         assert_eq!(analyze(&options).unwrap().entries[0].chain, ["src/app.ts", "templates/view.ejs", "base.ejs"]);
     }
+}
+
+#[test]
+fn a_squash_merged_lower_layer_does_not_count_as_changed() {
+    let repo = Repo::new(&[
+        ("app/tsconfig.json", &tsconfig(r#""src""#)),
+        ("app/src/index.ts", "export const x = 1"),
+        ("other/index.ts", "export const y = 1"),
+    ]);
+    repo.branch("lower");
+    repo.write(&[("app/src/index.ts", "export const x = 2")]);
+    repo.commit("lower");
+    repo.branch("upper");
+    repo.write(&[("other/index.ts", "export const y = 2")]);
+    repo.commit("upper");
+    repo.git(&["switch", "-q", "main"]);
+    repo.git(&["merge", "-q", "--squash", "lower"]);
+    repo.commit("lower, squashed");
+    repo.git(&["switch", "-q", "upper"]);
+
+    let options = Options::new(repo.path()).entry("app", config("app/tsconfig.json")).base("main");
+    let report = analyze(&options).unwrap();
+    assert_eq!(report.changed, ["other/index.ts"]);
+    assert!(!report.entries[0].is_hit());
+}
+
+#[test]
+fn changes_that_landed_on_the_base_after_the_fork_do_not_count() {
+    let repo = Repo::new(&[
+        ("app/tsconfig.json", &tsconfig(r#""src""#)),
+        ("app/src/index.ts", "export const x = 1"),
+        ("app/src/shared.ts", "export const s = 1"),
+    ]);
+    repo.branch("feature");
+    repo.write(&[("app/src/shared.ts", "export const s = 2")]);
+    repo.commit("feature");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write(&[("app/src/index.ts", "export const x = 2"), ("app/src/shared.ts", "export const s = 3")]);
+    repo.commit("main moves on");
+    repo.git(&["switch", "-q", "feature"]);
+
+    let options = Options::new(repo.path()).entry("app", config("app/tsconfig.json")).base("main");
+    assert_eq!(analyze(&options).unwrap().changed, ["app/src/shared.ts"]);
+}
+
+#[test]
+fn the_stack_parent_is_the_nearest_layer_below_that_still_exists() {
+    let repo = Repo::new(&[("a.ts", "export const a = 1")]);
+    let record = r#"{ "schemaVersion": 1, "stacks": [
+        { "trunk": { "branch": "main" }, "branches": [{ "branch": "other" }] },
+        { "trunk": { "branch": "main" }, "branches": [{ "branch": "one" }, { "branch": "two" }, { "branch": "three" }] }
+    ] }"#;
+    fs::write(repo.path().join(".git/gh-stack"), record).unwrap();
+    for layer in ["one", "two", "three"] {
+        repo.branch(layer);
+    }
+    assert_eq!(stack_parent(repo.path()).as_deref(), Some("two"));
+
+    repo.git(&["branch", "-qD", "two"]);
+    assert_eq!(stack_parent(repo.path()).as_deref(), Some("one"), "a merged and deleted layer is skipped");
+
+    repo.git(&["switch", "-q", "one"]);
+    assert_eq!(stack_parent(repo.path()).as_deref(), Some("origin/main"));
+
+    repo.git(&["switch", "-q", "main"]);
+    assert_eq!(stack_parent(repo.path()), None, "the trunk is not in a stack");
 }
