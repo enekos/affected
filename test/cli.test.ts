@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { affected, discoverTests, globEntries, githubSummary, parseConfig, runnerArgs, substitute, testEntries } from '../src/index.ts'
+import { affected, detectRunner, discoverTests, globEntries, githubSummary, parseConfig, runnerArgs, substitute, testEntries } from '../src/index.ts'
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
 
@@ -118,6 +118,21 @@ test('a command after -- gets the selection, skips on none and runs everything w
   const exit = run([...args, '--', process.execPath, '-e', 'process.exit(3)'])
   assert.equal(exit.status, 3)
   assert.equal(run([...args, '--names', ...echo]).status, 2)
+})
+
+test('the test script picks the runner when package.json lists both', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-runner-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const pkg = (scripts: Record<string, string>) => writeFileSync(join(dir, 'package.json'), JSON.stringify({
+    scripts, devDependencies: { jest: '^30.0.0', vitest: '^4.0.0' } }))
+  pkg({ test: 'pnpm env:test jest --forceExit' })
+  assert.equal(detectRunner(dir), 'jest')
+  pkg({ test: './node_modules/.bin/vitest run' })
+  assert.equal(detectRunner(dir), 'vitest')
+  pkg({ test: 'jest-runner-eslint && tsc' })
+  assert.equal(detectRunner(dir), 'vitest', 'a word that only contains jest is not jest')
+  pkg({ test: 'jest && vitest run' })
+  assert.equal(detectRunner(dir), 'vitest', 'two runners fall back to the dependencies')
 })
 
 test('affected tests asks Vitest for test files and setup files', async t => {

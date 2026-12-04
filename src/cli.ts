@@ -26,7 +26,7 @@ Entries:
   --entry, -e <glob>          One entry per matching file, named by its path; repeat for several
   --config <file>             Read entries and defaults (default: affected.config.{ts,mts,js,mjs,json})
   --no-config                 Ignore affected.config.*
-  --runner <vitest|jest>      With tests: the runner to ask (default: the one package.json lists)
+  --runner <vitest|jest>      With tests: the runner to ask (default: the one the test script runs)
   --runner-config <file>      With tests: the runner's config file
 
 Diff:

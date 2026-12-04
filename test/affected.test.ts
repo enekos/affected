@@ -243,6 +243,12 @@ test('shadow comparison finds skipped failures and reports incomplete full runs'
   assert.deepEqual(compareShadow(plan, { testResults: full.testResults.slice(1) }, root).missingResults, ['a.test.ts'])
   assert.throws(() => compareShadow(plan, { success: false, testResults: full.testResults.slice(0, 1) }, root), /without identifying/)
   assert.throws(() => compareShadow({}, full, root), /Invalid shadow plan/)
+  const focused = { success: false, testResults: [
+    { name: join(root, 'a.test.ts'), status: 'focused', assertionResults: [{ status: 'passed' }, { status: 'pending' }] },
+    { name: join(root, 'b.test.ts'), status: 'focused', assertionResults: [{ status: 'failed' }] },
+  ] }
+  assert.deepEqual(compareShadow(plan, focused, root), { candidates: 2, selected: 1, executedSuites: 2,
+    failed: ['b.test.ts'], missed: ['b.test.ts'], missingResults: [] })
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' })
   assert.equal(run('-e','a=a.test.ts','-e','b=b.test.ts','-c','leaf.ts','--shadow-out','plan.json').status, 0)
   const echo = ['--', process.execPath, '-e', 'console.log(JSON.stringify(process.argv.slice(1)))']

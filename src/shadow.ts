@@ -39,6 +39,10 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+// Jest reports a suite that ran with `.only` inside as `focused`; its assertions still say what failed.
+const EXECUTED = ['failed', 'passed', 'focused']
+const SUITE_STATUSES = [...EXECUTED, 'skipped', 'pending', 'disabled', 'todo']
+
 /** Compare a saved selection with the JSON reporter output of a full Vitest or Jest run. */
 export function compareShadow(plan: unknown, results: unknown, cwd = process.cwd()) {
   if (!record(plan) || plan.version !== 1 || !Array.isArray(plan.entries)) throw new Error('Invalid shadow plan')
@@ -59,11 +63,11 @@ export function compareShadow(plan: unknown, results: unknown, cwd = process.cwd
   const seen = new Set<string>()
   for (const suite of results.testResults) {
     if (!record(suite) || typeof suite.name !== 'string' || !suite.name ||
-        !['failed', 'passed', 'skipped', 'pending', 'disabled'].includes(String(suite.status))) {
+        !SUITE_STATUSES.includes(String(suite.status))) {
       throw new Error('Incomplete suite in runner JSON')
     }
     const path = pathFrom(cwd, suite.name)
-    if (suite.status === 'failed' || suite.status === 'passed') seen.add(path)
+    if (EXECUTED.includes(String(suite.status))) seen.add(path)
     // Suite setup can fail before the runner collects individual assertions.
     if (suite.status === 'failed' || (Array.isArray(suite.assertionResults) &&
         suite.assertionResults.some(a => record(a) && a.status === 'failed'))) failed.add(path)
