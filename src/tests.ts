@@ -50,9 +50,22 @@ function manifest(cwd: string): Record<string, unknown> {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}
 }
 
-/** The runner `cwd`'s package.json depends on; Vitest wins when it lists both. */
+/** The runner the `test` script calls, if it names exactly one: `pnpm env:test jest --ci` is Jest. */
+function scriptRunner(pkg: Record<string, unknown>): Runner | undefined {
+  const script = (pkg.scripts as Record<string, unknown> | undefined)?.test
+  if (typeof script !== 'string') return undefined
+  const named = new Set(script.split(/[\s;&|()]+/).map(word => word.split('/').at(-1)).filter(word => word === 'vitest' || word === 'jest'))
+  return named.size === 1 ? [...named][0] as Runner : undefined
+}
+
+/**
+ * The runner `cwd`'s package.json uses: the one its `test` script calls, else the one it depends
+ * on, with Vitest winning when it lists both.
+ */
 export function detectRunner(cwd = process.cwd()): Runner {
   const pkg = manifest(cwd)
+  const script = scriptRunner(pkg)
+  if (script) return script
   const deps = { ...(pkg.dependencies as object), ...(pkg.devDependencies as object) }
   if ('vitest' in deps) return 'vitest'
   if ('jest' in deps || 'jest' in pkg || JEST_CONFIGS.some(name => existsSync(join(cwd, name)))) return 'jest'

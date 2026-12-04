@@ -6,8 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Shadow comparison accepts Jest suites reported as `focused` (a suite with `.only` inside) and counts them as run, instead of failing with "Incomplete suite in runner JSON".
+
+- `affected tests` picks the runner the `test` script in `package.json` calls before looking at dependencies, so a Jest project that also lists Vitest no longer fails with "cannot find vitest".
+
+||||||| dd51c7d
+- `--shadow-out` combines with a command after `--`: it saves the selection and runs the command on everything, so a shadow run is one step.
+
+||||||| dd51c7d
 - `affected coverage` accepts `-b` for `--base`, like `affected` itself.
 
+||||||| dd51c7d
 ## [0.5.0] - 2026-12-03
 
 - Stacked pull requests. Outside CI, `--base auto` compares a `gh stack` layer with the layer below it, not the trunk, so it selects what that layer's pull request changes. With any base, a file counts as changed only when it still differs from the base's tip: once a lower layer is squash-merged and the pull request retargets the trunk, the lower layer's files no longer count. Only files a merge would change are counted.

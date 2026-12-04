@@ -70,6 +70,12 @@ pnpm exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/full.json"
 npx affected --compare-shadow "$RUNNER_TEMP/selection.json" --results "$RUNNER_TEMP/full.json"
 ```
 
+Or save the selection and run the full suite in one step. With `--shadow-out`, a command after `--` runs on everything and keeps its exit status:
+
+```sh
+npx affected tests --shadow-out "$RUNNER_TEMP/selection.json" -- pnpm exec vitest run --reporter=json --outputFile="$RUNNER_TEMP/full.json"
+```
+
 The comparison prints candidate and selection counts, failing files missed by the selector, and candidate files missing from the full run. It exits 1 for either disagreement. The full test step retains its own exit status. For programmatic use, call `shadowPlan(result, entries, cwd)` and `compareShadow(plan, runnerJson, cwd)`.
 
 ## Explain a selection
