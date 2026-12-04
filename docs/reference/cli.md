@@ -22,7 +22,7 @@ fails, the command runs on everything. Its exit code becomes affected's.
 |---|---|
 | `-e, --entry <name>=<paths>` | An entry; repeat for several. Comma-separate several files; globs expand. |
 | `-e, --entry <glob>` | One entry per matching file, named by its path. Matches files git does not ignore. |
-| `--runner vitest\|jest` | With `tests`: the runner to ask. Defaults to the one `package.json` depends on. |
+| `--runner vitest\|jest` | With `tests`: the runner to ask. Defaults to the one the `test` script in `package.json` calls, else the one it depends on (Vitest when it lists both). |
 | `--runner-config <file>` | With `tests`: the runner's config file. |
 | `-b, --base <ref>` | Compare against the fork point of `<ref>`. Defaults to `auto`, the CI target branch, unless `--changed` is given. |
 | `-c, --changed <file>` | A changed file; repeat, or `-` to read lines from stdin. |
@@ -34,7 +34,7 @@ fails, the command runs on everything. Its exit code becomes affected's.
 | `--config <file>` | Read entries, globals and defaults. Defaults to `affected.config.{ts,mts,js,mjs,json}` in the working directory (JSON only in the standalone binary). |
 | `--no-config` | Ignore the config file. |
 | `--trace <file>` | Load a JSON array of dependency edges with `from`, `to` and optional `revision` (`head` or `base`). Paths are relative to the working directory. |
-| `--shadow-out <file>` | Save the proposed test selection. Use the test file as the first root of each entry. |
+| `--shadow-out <file>` | Save the proposed test selection. Use the test file as the first root of each entry. With a command after `--`, run it on everything: a shadow run. |
 | `--compare-shadow <plan> --results <runner.json>` | Compare against a full Vitest or Jest JSON report. Exit 1 for missed failures or missing candidate results, 2 for invalid input, and 0 for agreement. |
 | `-f, --format <format>` | `text`, `json`, `names`, `paths` (first root of each hit entry), or `vitest`, `jest`, `playwright`: runner arguments, one per line, that run exactly the hit files or nothing. |
 | `--json`, `--names` | Short for `--format json` and `--format names`. |
@@ -55,7 +55,7 @@ See the [coverage guide](../guides/coverage.html).
 |---|---|
 | `[reports…]` | Report files and directories. Default: the directory `NODE_V8_COVERAGE` names, then coverage directories at and below the working directory. |
 | `-- <command…>` | Run the command with `NODE_V8_COVERAGE` set and measure it. Its output goes to stderr and its exit code is kept. When Node recorded nothing that fits the files (Vitest, Jest), the reports the command wrote are read. Not with named reports. |
-| `--base <ref\|auto\|none>` | Also report the lines changed since the fork from `<ref>`. Default `auto`. |
+| `-b, --base <ref\|auto\|none>` | Also report the lines changed since the fork from `<ref>`. Default `auto`. |
 | `--committed` | Compare the base with `HEAD`, not the working tree. |
 | `--include <glob>`, `--exclude <glob>` | Narrow the files measured; repeatable. |
 | `--all` | Count source files no test loaded as uncovered. |
