@@ -245,6 +245,13 @@ test('shadow comparison finds skipped failures and reports incomplete full runs'
   assert.throws(() => compareShadow({}, full, root), /Invalid shadow plan/)
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' })
   assert.equal(run('-e','a=a.test.ts','-e','b=b.test.ts','-c','leaf.ts','--shadow-out','plan.json').status, 0)
+  const echo = ['--', process.execPath, '-e', 'console.log(JSON.stringify(process.argv.slice(1)))']
+  const shadowRun = run('-e','a=a.test.ts','-e','b=b.test.ts','-c','leaf.ts','--shadow-out','plan2.json',...echo,'{files}')
+  assert.equal(shadowRun.status, 0)
+  assert.equal(shadowRun.stdout, '["a.test.ts","b.test.ts"]\n', 'a shadow run runs every entry')
+  assert.match(shadowRun.stderr, /1 of 2 entries affected; shadow run/)
+  assert.deepEqual(JSON.parse(readFileSync(join(root, 'plan2.json'), 'utf8')), JSON.parse(readFileSync(join(root, 'plan.json'), 'utf8')))
+  assert.equal(run('-e','a=a.test.ts','-c','leaf.ts','--shadow-out','p.json','--exit-code').status, 2)
   writeFileSync(join(root,'results.json'),JSON.stringify(full))
   const compare = run('--compare-shadow','plan.json','--results','results.json')
   assert.equal(compare.status, 1)
