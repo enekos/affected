@@ -397,6 +397,35 @@ fn ensure_exists(entry: &Entry, head: &impl Source, base: Option<&GitTree>) -> R
     }
 }
 
+/// Whether `path` is a glob rather than a literal path.
+#[must_use]
+pub fn is_glob(path: &str) -> bool {
+    path.contains(['*', '?', '[', ']', '{', '}'])
+}
+
+/// An entry's paths with each glob replaced by the files it matches (see [`expand`]).
+///
+/// A path that exists is taken literally, so `app/[id]/page.tsx` stays itself. A glob that
+/// matches nothing stays as written, so the analysis reports it as a missing entry.
+///
+/// # Errors
+///
+/// [`Error::Glob`] for an invalid glob, or the errors of listing the work tree.
+pub fn expand_entry_paths(cwd: &Path, paths: Vec<String>) -> Result<Vec<String>, Error> {
+    let mut expanded = Vec::with_capacity(paths.len());
+    for path in paths {
+        if is_glob(&path) && !cwd.join(&path).exists() {
+            let files = expand(cwd, std::slice::from_ref(&path), &[])?;
+            if !files.is_empty() {
+                expanded.extend(files);
+                continue;
+            }
+        }
+        expanded.push(path);
+    }
+    Ok(expanded)
+}
+
 /// Files matching any `include` glob and no `exclude` glob, relative to `cwd`, sorted.
 ///
 /// Globs are relative to `cwd`. Inside a git work tree the candidates are tracked and untracked

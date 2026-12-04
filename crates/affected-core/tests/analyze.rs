@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use affected_core::{Entry, EntryReport, Link, LinkFrom, Options, Repo as Checkout, analyze, expand, stack_parent};
+use affected_core::{
+    Entry, EntryReport, Link, LinkFrom, Options, Repo as Checkout, analyze, expand, expand_entry_paths, stack_parent,
+};
 use tempfile::TempDir;
 
 struct Repo {
@@ -524,6 +526,27 @@ fn expand_lists_unignored_files_relative_to_cwd() {
         ["src/a.test.ts", "src/new.test.ts"]
     );
     assert!(expand(&cwd, &globs(&["["]), &[]).is_err());
+}
+
+#[test]
+fn entry_globs_expand_but_existing_paths_stay_literal() {
+    let repo = Repo::new(&[("src/a.ts", ""), ("src/[id].ts", ""), ("src/i.ts", "")]);
+    let paths = |list: &[&str]| list.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
+    let cwd = repo.path();
+    assert_eq!(expand_entry_paths(cwd, paths(&["src/*.ts"])).unwrap(), ["src/[id].ts", "src/a.ts", "src/i.ts"]);
+    assert_eq!(expand_entry_paths(cwd, paths(&["src/[id].ts", "src/a.ts"])).unwrap(), ["src/[id].ts", "src/a.ts"]);
+    assert_eq!(
+        expand_entry_paths(cwd, paths(&["gone/*.ts"])).unwrap(),
+        ["gone/*.ts"],
+        "no match stays a missing entry"
+    );
+    let options = Options::new(cwd).changed(vec!["src/a.ts".into()]).entry(
+        "all",
+        Entry::from_paths(
+            expand_entry_paths(cwd, paths(&["src/*.ts"])).unwrap().into_iter().map(PathBuf::from).collect(),
+        ),
+    );
+    assert!(analyze(&options).unwrap().entries[0].is_hit());
 }
 
 const PNPM_V9: &str = include_str!("fixtures/pnpm-lock.v9.yaml");

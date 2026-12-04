@@ -65,6 +65,8 @@ type Entry = EntryPaths | { from: EntryPaths; inputs?: readonly string[] }
 - A single path ending in `.json` is a **tsconfig**: its roots are `files` + `include` and every
   referenced project, resolved with its `paths` and `customConditions`.
 - Anything else is a list of **source files**, each resolved with its nearest tsconfig.
+- A path that does not exist but contains glob characters expands to the files it matches that git does
+  not ignore, as with `--entry`; a path that exists is literal, so `app/[id]/page.tsx` stays itself.
 - `inputs` are globs (relative to `cwd`) whose changes hit this entry although no import reaches them.
 
 Entry names are inferred as a union of string literals, so `has`, `why` and `entry` only accept names

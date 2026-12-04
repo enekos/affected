@@ -107,8 +107,9 @@ impl TryFrom<NativeOptions> for Options {
             if let Some(inputs) = entry.inputs {
                 options = options.inputs(entry.name.clone(), inputs);
             }
-            options =
-                options.entry(entry.name, Entry::from_paths(entry.paths.into_iter().map(PathBuf::from).collect()));
+            let paths = affected_core::expand_entry_paths(&options.cwd, entry.paths)
+                .map_err(|error| Error::new(Status::InvalidArg, format!("entry {}: {error}", entry.name)))?;
+            options = options.entry(entry.name, Entry::from_paths(paths.into_iter().map(PathBuf::from).collect()));
         }
         if let Some(base) = native.base {
             options = options.base(base);
