@@ -21,7 +21,8 @@ NODE_V8_COVERAGE points, then in coverage directories at and below the working d
 With a command after `--`, it runs the command and measures what Node recorded.
 
 Options:
-  --base <ref|auto|none>   Report coverage of lines changed since the fork from <ref>
+  -b, --base <ref|auto|none>
+                           Report coverage of lines changed since the fork from <ref>
                            (default: auto, the base `affected` itself would use)
   --committed              Compare the base with HEAD, not the working tree
   --include <glob>         Only measure matching files (repeatable)
@@ -115,7 +116,7 @@ fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Arguments, Err
         let Some(argument) = parser.next().map_err(usage)? else { break };
         match argument {
             Short('h') | Long("help") => parsed.help = true,
-            Long("base") => parsed.base = Some(text(&mut parser)?),
+            Short('b') | Long("base") => parsed.base = Some(text(&mut parser)?),
             Long("committed") => parsed.options.committed = true,
             Long("include") => parsed.options.include.push(text(&mut parser)?),
             Long("exclude") => parsed.options.exclude.push(text(&mut parser)?),
@@ -334,6 +335,7 @@ mod tests {
         let parsed = parse(arguments("coverage/lcov.info --base none --all")).expect("parse");
         assert_eq!(parsed.options.inputs, [std::path::PathBuf::from("coverage/lcov.info")]);
         assert_eq!(parsed.base.as_deref(), Some("none"));
+        assert_eq!(parse(arguments("-b origin/main")).expect("parse").base.as_deref(), Some("origin/main"));
         assert!(parse(arguments("--min-lines 120")).is_err());
         assert!(parse(arguments("--format xml")).is_err());
         assert!(parse(arguments("--nope")).is_err());

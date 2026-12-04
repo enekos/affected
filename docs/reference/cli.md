@@ -55,7 +55,7 @@ See the [coverage guide](../guides/coverage.html).
 |---|---|
 | `[reports…]` | Report files and directories. Default: the directory `NODE_V8_COVERAGE` names, then coverage directories at and below the working directory. |
 | `-- <command…>` | Run the command with `NODE_V8_COVERAGE` set and measure it. Its output goes to stderr and its exit code is kept. When Node recorded nothing that fits the files (Vitest, Jest), the reports the command wrote are read. Not with named reports. |
-| `--base <ref\|auto\|none>` | Also report the lines changed since the fork from `<ref>`. Default `auto`. |
+| `-b, --base <ref\|auto\|none>` | Also report the lines changed since the fork from `<ref>`. Default `auto`. |
 | `--committed` | Compare the base with `HEAD`, not the working tree. |
 | `--include <glob>`, `--exclude <glob>` | Narrow the files measured; repeatable. |
 | `--all` | Count source files no test loaded as uncovered. |
