@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 - `affected coverage` accepts `-b` for `--base`, like `affected` itself.
 
 ||||||| dd51c7d
+- Globs in entry paths expand in the API and in `affected.config` (both CLIs), as they already did in `--entry`. A path that exists is still literal, so `app/[id]/page.tsx` stays itself.
+
+||||||| dd51c7d
 ## [0.5.0] - 2026-12-03
 
 - Stacked pull requests. Outside CI, `--base auto` compares a `gh stack` layer with the layer below it, not the trunk, so it selects what that layer's pull request changes. With any base, a file counts as changed only when it still differs from the base's tip: once a lower layer is squash-merged and the pull request retargets the trunk, the lower layer's files no longer count. Only files a merge would change are counted.

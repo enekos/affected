@@ -230,6 +230,14 @@ test('a link target in another repo sees that checkout\'s changes', t => {
   assert.throws(() => affected({ ...options, repos: {} }), /`api` is not in `repos`/)
 })
 
+test('globs in entry paths expand, and a path that exists is literal', t => {
+  const { root } = repo(t, { 'src/a.ts': 'import "./b"', 'src/b.ts': '', 'src/[id].ts': '', 'src/i.ts': '' })
+  const result = affected({ cwd: root, changed: ['src/b.ts'], entries: { all: ['src/a.ts', 'src/[ab]*.ts'], page: 'src/[id].ts' } })
+  assert.deepEqual(result.hit, ['all'])
+  assert.deepEqual(affected({ cwd: root, changed: ['src/[id].ts'], entries: { page: 'src/[id].ts', glob: ['src/*.ts'] } }).hit, ['page', 'glob'])
+  assert.throws(() => affected({ cwd: root, changed: [], entries: { none: ['gone/*.ts'] } }), /entry not found/)
+})
+
 test('shadow comparison finds skipped failures and reports incomplete full runs', t => {
   const { root } = repo(t, { 'a.test.ts': 'import "./leaf"', 'b.test.ts': '', 'leaf.ts': '' })
   const entries = { alpha: 'a.test.ts', beta: ['b.test.ts'] }

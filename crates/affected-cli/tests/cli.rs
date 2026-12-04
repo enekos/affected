@@ -246,6 +246,15 @@ fn an_explicit_config_replaces_the_default_one() {
 }
 
 #[test]
+fn config_entry_globs_expand_and_existing_paths_stay_literal() {
+    let repo = Repo::new();
+    repo.write("app/[id].ts", "export const id = 1\n");
+    repo.write("affected.config.json", r#"{ "entries": { "app": ["app/*.ts"], "page": "app/[id].ts" } }"#);
+    let output = repo.run(&["-c", "app/[id].ts", "--names"]);
+    assert_eq!(stdout(&output), "app\npage\n", "{}", stderr(&output));
+}
+
+#[test]
 fn base_auto_reads_the_ci_target_branch() {
     let repo = Repo::new();
     repo.git(&["update-ref", "refs/remotes/origin/main", "main"]);

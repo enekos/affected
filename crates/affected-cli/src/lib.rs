@@ -124,7 +124,9 @@ pub fn options(args: &Args, config: Option<Config>, context: Context<'_>) -> Res
         if !entry.inputs.is_empty() {
             options = options.inputs(name.clone(), entry.inputs);
         }
-        options = options.entry(name, Entry::from_paths(entry.paths.into_iter().map(PathBuf::from).collect()));
+        let paths = affected_core::expand_entry_paths(&options.cwd, entry.paths)
+            .map_err(|error| Error::Failed(format!("entry {name}: {error}")))?;
+        options = options.entry(name, Entry::from_paths(paths.into_iter().map(PathBuf::from).collect()));
     }
     if let Some(base) = base {
         let base = if base == "auto" { detect_base(context.env, &options.cwd) } else { base };
