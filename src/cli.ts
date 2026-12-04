@@ -48,7 +48,8 @@ Output:
   --github-output             Append affected, any, files, matrix, count and total to $GITHUB_OUTPUT
   --github-summary            Append a Markdown table of hits to $GITHUB_STEP_SUMMARY
   --exit-code                 Exit 0 when an entry is hit, 1 when none is
-  --shadow-out <file>         Save the proposed test selection for comparison with a full run
+  --shadow-out <file>         Save the proposed test selection for comparison with a full run;
+                              with a command after --, run it on everything
   --compare-shadow <file> --results <file>   Compare a plan with full Vitest/Jest JSON results
   --help, -h                  Show this help`
 
@@ -177,7 +178,7 @@ async function main(argv: string[]) {
     if (report.missed.length || report.missingResults.length) process.exitCode = 1
     return
   }
-  if (values['shadow-out'] && (values['exit-code'] || values['github-output'] || command)) fail('--shadow-out cannot gate a full run')
+  if (values['shadow-out'] && (values['exit-code'] || values['github-output'])) fail('--shadow-out cannot gate a full run')
   if (command && (values['exit-code'] || values.format || values.json || values.names)) fail('a command after -- cannot be combined with output flags')
 
   const format = (values.format ?? (values.json ? 'json' : values.names ? 'names' : 'text')) as Format
@@ -252,6 +253,11 @@ async function main(argv: string[]) {
   if (values['github-summary']) append('GITHUB_STEP_SUMMARY', githubSummary(result, base === 'auto' ? detectBase() : base))
 
   if (values['github-summary'] && result.mermaid) append('GITHUB_STEP_SUMMARY', '\n' + result.mermaid + '\n')
+
+  if (command && values['shadow-out']) {
+    console.error(`affected: ${result.hit.length} of ${result.entries.length} entries affected; shadow run, running everything`)
+    exec(everything(command))
+  }
 
   if (command) {
     const hit = result.hit.length
