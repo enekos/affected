@@ -1,0 +1,23 @@
+{
+  "description": "`import(x, { with: {} })` keeps its edge.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/e.ts": "import('./lib/f', { with: {} })\n",
+    "src/lib/f.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/f.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

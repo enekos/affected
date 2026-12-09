@@ -1,0 +1,27 @@
+{
+  "description": "A tsconfig `include` of a directory with a dot in its name (`src/lib.v2`) owns its files.",
+  "known": "fix/core-silent-misses",
+  "base": {
+    "my.app/tsconfig.json": {
+      "include": [
+        "src/lib.v2"
+      ]
+    },
+    "my.app/src/lib.v2/a.ts": "export const a = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "my.app/src/lib.v2/a.ts",
+      "content": "export const a = 2\n"
+    }
+  ],
+  "entries": {
+    "app": "my.app/tsconfig.json"
+  },
+  "expect": {
+    "hit": [
+      "app"
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "description": "A Vue `<script setup generic=\"T extends Record<string, number>\">` block still parses its imports.",
+  "known": "fix/core-silent-misses",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/G.vue": "<script setup lang=\"ts\" generic=\"T extends Record<string, number>\">\nimport { b } from \"./b\"\nconst x: T = {} as T\n</script>\n<template><div/></template>\n",
+    "src/b.ts": "export const b = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/b.ts",
+      "content": "export const b = 2\n"
+    }
+  ],
+  "entries": {
+    "g": "src/G.vue"
+  },
+  "expect": {
+    "hit": [
+      "g"
+    ]
+  }
+}

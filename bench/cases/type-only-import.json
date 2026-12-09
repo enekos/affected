@@ -1,0 +1,28 @@
+{
+  "description": "`import type` is followed by default.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/a.ts": "import type { T } from './types'\nexport const a: T = 1\n",
+    "src/types.ts": "export type T = number\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/types.ts",
+      "content": "export type T = number | string\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

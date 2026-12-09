@@ -103,9 +103,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { host: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, smoke: true }
+          - { host: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, smoke: true, bench: true }
           - { host: ubuntu-latest, target: aarch64-unknown-linux-musl, zig: true }
-          - { host: macos-latest, target: aarch64-apple-darwin, smoke: true }
+          - { host: macos-latest, target: aarch64-apple-darwin, smoke: true, bench: true }
           - { host: macos-latest, target: x86_64-apple-darwin }
           - { host: windows-latest, target: x86_64-pc-windows-msvc, smoke: true }
     runs-on: ${{ matrix.host }}
@@ -153,6 +153,10 @@ jobs:
           bin="target/${{ matrix.target }}/release/affected"
           "$bin" --version
           "$bin" -e cli=src/cli.ts -c src/index.ts --exit-code
+      # Selection Bench: replay the case corpus against the binary just built. Missed must-hits fail.
+      - name: Selection Bench
+        if: matrix.bench
+        run: node bench/run.mjs --bin "target/${{ matrix.target }}/release/affected" --json-out "bench-${{ matrix.target }}.json"
       - name: Static on Linux
         if: matrix.zig
         run: file "target/${{ matrix.target }}/release/affected" | tee /dev/stderr | grep -q 'statically linked'

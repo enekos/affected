@@ -1,0 +1,32 @@
+{
+  "description": "A `paths` alias with several targets falls back to the next one.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "paths": {
+          "~/*": [
+            "./src/*",
+            "./gen/*"
+          ]
+        }
+      }
+    },
+    "src/e.ts": "import '~/gen'\n",
+    "gen/gen.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "gen/gen.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

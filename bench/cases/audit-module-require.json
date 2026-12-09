@@ -1,0 +1,29 @@
+{
+  "description": "`module.require('./x')` in CommonJS is an edge.",
+  "known": "fix/core-silent-misses",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "src/e.cjs": "module.require('./lib/e')\n",
+    "src/lib/e.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/e.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.cjs"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "description": "With `jsx: react-jsx`, a .tsx file implicitly imports `react/jsx-runtime`, so a React bump selects it.",
+  "known": "fix/core-silent-misses",
+  "base": {
+    ".gitignore": "node_modules\n",
+    "package.json": {
+      "name": "app",
+      "dependencies": {
+        "react": "18.2.0"
+      }
+    },
+    "tsconfig.json": {
+      "compilerOptions": {
+        "jsx": "react-jsx"
+      }
+    },
+    "node_modules/react/package.json": {
+      "name": "react",
+      "version": "18.2.0",
+      "exports": {
+        "./jsx-runtime": "./j.js"
+      }
+    },
+    "node_modules/react/j.js": "\n",
+    "src/Btn.tsx": "export const Btn = () => <button/>\n",
+    "src/Btn.test.tsx": "import { Btn } from './Btn'\nexport const t = <Btn/>\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "package.json",
+      "content": {
+        "name": "app",
+        "dependencies": {
+          "react": "19.0.0"
+        }
+      }
+    }
+  ],
+  "entries": {
+    "btn": "src/Btn.tsx",
+    "test": "src/Btn.test.tsx"
+  },
+  "expect": {
+    "hit": [
+      "btn",
+      "test"
+    ]
+  }
+}

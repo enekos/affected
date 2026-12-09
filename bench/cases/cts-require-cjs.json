@@ -1,0 +1,28 @@
+{
+  "description": "`require('./c.cjs')` from a .cts file resolves to c.cts.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "nodenext",
+        "moduleResolution": "nodenext"
+      }
+    },
+    "src/e.cts": "const c = require('./lib/c.cjs')\n",
+    "src/lib/c.cts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/c.cts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.cts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

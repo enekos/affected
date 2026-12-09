@@ -1,0 +1,33 @@
+{
+  "description": "A relative `import.meta.glob` pattern reaches the files it matches.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "src/a.ts": "export const pages = import.meta.glob('./pages/*.ts')\n",
+    "src/pages/one.ts": "export const p = 1\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/pages/one.ts",
+      "content": "export const p = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "description": "`${configDir}` in an extended tsconfig's `include` resolves against the extending config.",
+  "known": "fix/core-silent-misses",
+  "base": {
+    "base/tsconfig.json": {
+      "include": [
+        "${configDir}/src"
+      ]
+    },
+    "app/tsconfig.json": {
+      "extends": "../base/tsconfig.json"
+    },
+    "app/src/a.ts": "export const a = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "app/src/a.ts",
+      "content": "export const a = 2\n"
+    }
+  ],
+  "entries": {
+    "app": "app/tsconfig.json"
+  },
+  "expect": {
+    "hit": [
+      "app"
+    ]
+  }
+}

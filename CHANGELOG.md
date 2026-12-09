@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Selection Bench (`pnpm bench`): a corpus of tiny repositories, each with a change and the entries it must (and must not) select, replayed against the built binary in CI. A missed must-hit fails the run; known misses are marked and report when they start passing. Seeded with 26 passing cases and 17 known misses from the 2026-12-09 audit. See the Selection Bench guide; `bench/oss.md` describes replaying real commits.
 - Shadow comparison accepts Jest suites reported as `focused` (a suite with `.only` inside) and counts them as run, instead of failing with "Incomplete suite in runner JSON".
 - `affected tests` picks the runner the `test` script in `package.json` calls before looking at dependencies, so a Jest project that also lists Vitest no longer fails with "cannot find vitest".
 - `--shadow-out` combines with a command after `--`: it saves the selection and runs the command on everything, so a shadow run is one step.

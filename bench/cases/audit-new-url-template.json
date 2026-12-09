@@ -1,0 +1,29 @@
+{
+  "description": "`new URL(`./w/${n}.ts`, import.meta.url)` matches the files the template can name.",
+  "known": "fix/core-silent-misses",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "src/e.ts": "const n = \"x\"\nnew Worker(new URL(`./w/${n}.ts`, import.meta.url))\n",
+    "src/w/x.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/w/x.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

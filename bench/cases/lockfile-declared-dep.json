@@ -1,0 +1,75 @@
+{
+  "description": "A lockfile bump of a declared dependency selects the entries that import it.",
+  "base": {
+    ".gitignore": "node_modules\n",
+    "package.json": {
+      "name": "root",
+      "dependencies": {
+        "left-pad": "^1.0.0"
+      }
+    },
+    "tsconfig.json": "{}\n",
+    "package-lock.json": {
+      "name": "root",
+      "lockfileVersion": 3,
+      "requires": true,
+      "packages": {
+        "": {
+          "name": "root",
+          "dependencies": {
+            "left-pad": "^1.0.0"
+          }
+        },
+        "node_modules/left-pad": {
+          "version": "1.0.0",
+          "resolved": "x1.0.0",
+          "integrity": "a1.0.0"
+        }
+      }
+    },
+    "node_modules/left-pad/package.json": {
+      "name": "left-pad",
+      "version": "1.0.0",
+      "main": "i.js"
+    },
+    "node_modules/left-pad/i.js": "\n",
+    "src/a.ts": "import 'left-pad'\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "package-lock.json",
+      "content": {
+        "name": "root",
+        "lockfileVersion": 3,
+        "requires": true,
+        "packages": {
+          "": {
+            "name": "root",
+            "dependencies": {
+              "left-pad": "^1.0.0"
+            }
+          },
+          "node_modules/left-pad": {
+            "version": "1.1.0",
+            "resolved": "x1.1.0",
+            "integrity": "a1.1.0"
+          }
+        }
+      }
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}
