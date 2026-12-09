@@ -6,6 +6,8 @@
 //! removed count too.
 
 mod bindings;
+mod explain;
+mod export;
 mod git;
 mod graph;
 mod imports;
@@ -29,6 +31,9 @@ pub use links::{Link, LinkFrom, Repo};
 use oxc_resolver::FileSystem;
 use rayon::prelude::*;
 use source::{Disk, GitTree, Source};
+
+pub use explain::{Chain, DEFAULT_EXPLAIN_LIMIT, Explanation, KeepGraphs, Side};
+pub use export::{GraphEdge, GraphEntry, GraphExport, GraphNode};
 pub use stack::stack_parent;
 
 /// Where an entry's import graph starts.
@@ -101,6 +106,9 @@ pub struct Options {
     pub links: Vec<Link>,
     /// Other checkouts, for `<name>:` link targets.
     pub repos: Vec<Repo>,
+    /// Entries whose whole graph the report keeps, for [`Report::explain`], [`Report::dot`]
+    /// and [`Report::graph`].
+    pub graphs: KeepGraphs,
 }
 
 impl Options {
@@ -119,6 +127,7 @@ impl Options {
             inputs: Vec::new(),
             links: Vec::new(),
             repos: Vec::new(),
+            graphs: KeepGraphs::None,
         }
     }
 
@@ -175,6 +184,12 @@ impl Options {
         self.repos.push(repo);
         self
     }
+
+    #[must_use]
+    pub fn graphs(mut self, graphs: KeepGraphs) -> Self {
+        self.graphs = graphs;
+        self
+    }
 }
 
 /// The outcome for one entry. Paths are relative to `cwd`, with `/` separators.
@@ -194,6 +209,8 @@ pub struct EntryReport {
     pub reason: Option<String>,
     pub revision: Option<String>,
     pub trace_steps: Vec<String>,
+    /// Every edge on both revisions, when [`Options::graphs`] keeps this entry's graph.
+    pub(crate) graph: Option<explain::EntryGraph>,
 }
 
 impl EntryReport {
@@ -379,14 +396,21 @@ fn analyze_trees(
     let reports = entries
         .par_iter()
         .map(|(name, entry)| {
+            let keep = options.graphs.keeps(name);
             let (head_graph, base_graph) = rayon::join(
-                || head.build(entry, &bindings),
-                || base.as_ref().map(|base| base.build(entry, &bindings)).transpose(),
+                || head.build(entry, &bindings, keep),
+                || base.as_ref().map(|base| base.build(entry, &bindings, keep)).transpose(),
             );
             let inputs = options.inputs.iter().filter(|(entry, _)| entry == name).flat_map(|(_, globs)| globs);
             let inputs = globs(cwd, &inputs.cloned().collect::<Vec<_>>())?;
             let matched = |path: &PathBuf| globals.is_match(path) || inputs.is_match(path);
-            Ok(report(name, cwd, &changed, &head_graph?, base_graph?.as_ref(), matched, &locks, options.strict))
+            let (head_graph, base_graph) = (head_graph?, base_graph?);
+            let mut report =
+                report(name, cwd, &changed, &head_graph, base_graph.as_ref(), matched, &locks, options.strict);
+            if keep {
+                report.graph = Some(explain::EntryGraph::new(cwd, &changed, &head_graph, base_graph.as_ref()));
+            }
+            Ok(report)
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let changed = changed.iter().filter(|path| !manifest::is_dependency_node(path));
@@ -560,6 +584,7 @@ fn report(
         reason,
         revision,
         trace_steps,
+        graph: None,
     }
 }
 

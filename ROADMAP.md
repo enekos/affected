@@ -76,7 +76,7 @@ minutes and missed 0 failures".
       repos (date-fns, Vite, Zod, tRPC, Nano ID, …) and scores affected, `vitest --changed`,
       `jest --findRelatedTests`, Nx and Turbo on recall against the tests that actually failed and on time
       saved. Publish it on the docs site. It doubles as the regression suite: every miss is a bug report.
-- [ ] **Explain.** `--explain <entry>` shows every chain, not only the shortest, and `--graph
+- [x] **Explain.** `--explain <entry>` shows every chain, not only the shortest, and `--graph
       dot|json` exports the graph (`--graph mermaid` shipped in 0.3.0).
 
 ## 0.4 — agents and editors

@@ -313,7 +313,7 @@ test('Mermaid shares dependency nodes, labels base edges and accounts for every 
   assert.match(result.stdout, /No known consumer/)
   assert.match(result.stdout, /label#34;#96;#35;/)
   assert.ok(readFileSync(summary, 'utf8').endsWith(result.stdout))
-  assert.equal(run([...args, '-b', 'HEAD', '--graph', 'dot']).status, 2)
+  assert.equal(run([...args, '-b', 'HEAD', '--graph', 'svg']).status, 2)
 })
 
 test('Mermaid bounds fan-out while the JSON report keeps the whole selection', t => {
@@ -679,4 +679,40 @@ test('observed edges narrow an app change to the specs that loaded it', { skip: 
   write({ 'public/src/shared.js': "export const mark = () => { document.body.dataset.ready = '1' } // again" })
   assert.deepEqual(names('public/src/shared.js'), all)
   assert.equal(run(['-e', 'e2e/*.spec.js', '--observed', 'edges.json', '-c', 'x']).status, 2)
+})
+
+test('--explain lists every chain on both sides and --graph exports dot and json', t => {
+  const { write, run } = repo(t, {
+    'index.ts': "import './old'\nimport './a'",
+    'old.ts': "import './shared'",
+    'a.ts': "import './shared'",
+    'b.ts': "import './shared'",
+    'shared.ts': 'export const s = 1',
+  })
+  write({ 'index.ts': "import './a'\nimport './b'" })
+  const args = ['-e', 'app=index.ts', '-b', 'main', '-c', 'shared.ts']
+  const text = run([...args, '--explain', 'app'])
+  assert.equal(text.status, 0, text.stderr)
+  assert.equal(text.stdout, 'app  3 chains\n  head  index.ts → a.ts → shared.ts\n  head  index.ts → b.ts → shared.ts\n' +
+    '  base  index.ts → old.ts → shared.ts  (removed import)\n')
+  const json = run([...args, '--explain', 'app', '--explain-limit', '1', '--json'])
+  assert.equal(json.status, 0, json.stderr)
+  assert.equal(json.stdout, JSON.stringify({
+    entry: 'app',
+    chains: [{ side: 'head', files: ['index.ts', 'a.ts', 'shared.ts'] }, { side: 'base', files: ['index.ts', 'old.ts', 'shared.ts'] }],
+    truncated: true,
+  }, null, 2) + '\n')
+  assert.equal(run([...args, '--explain', 'nope']).status, 2)
+  assert.equal(run([...args, '--explain-limit', '2']).status, 2)
+  assert.equal(run([...args, '--explain', 'app', '--names']).status, 2)
+
+  const dot = run([...args, '--graph', 'dot'])
+  assert.equal(dot.status, 0, dot.stderr)
+  assert.match(dot.stdout, /^digraph affected \{\n/)
+  assert.match(dot.stdout, /\[label="shared\.ts", style=filled/)
+  assert.match(dot.stdout, /\[style=dashed\];/)
+  const graph = JSON.parse(run([...args, '--graph', 'json']).stdout)
+  assert.deepEqual(graph.entries, [{ name: 'app', roots: ['index.ts'] }])
+  assert.deepEqual(graph.nodes.find((node: { path: string }) => node.path === 'shared.ts'), { path: 'shared.ts', kind: 'file', changed: true })
+  assert.deepEqual(graph.edges.find((edge: { to: string }) => edge.to === 'old.ts'), { from: 'index.ts', to: 'old.ts', kind: 'import', side: 'base' })
 })

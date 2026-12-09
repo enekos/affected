@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- `--explain <entry>` (both CLIs) lists every import chain from an entry to the changed files, not only the shortest: shortest first, on head and on the fork point (a base-only chain is a removed import), at most `--explain-limit` (20) per changed file and side, with `truncated` saying when more exist. `--json` prints `{ entry, chains: [{ side, files }], truncated }`. The API takes `explain: true | names` and `explainLimit`, and `r.explain(name)` returns the same object; the Rust core has `Options::graphs` and `Report::explain`.
+- `--graph dot` and `--graph json` export every entry's whole import graph: Graphviz with changed files highlighted and removed imports dashed, or `{ entries, nodes, edges }`. The API takes `graph: 'dot' | 'json'` and returns `r.dot` or `r.graph`; the Rust core has `Report::dot` and `Report::graph`.
 - Selection Bench (`pnpm bench`): a corpus of tiny repositories, each with a change and the entries it must (and must not) select, replayed against the built binary in CI. A missed must-hit fails the run; known misses are marked and report when they start passing. Seeded with 43 cases, 17 of them from the 2026-12-09 audit's silent misses, all passing. See the Selection Bench guide; `bench/oss.md` describes replaying real commits.
 - Shadow comparison accepts Jest suites reported as `focused` (a suite with `.only` inside) and counts them as run, instead of failing with "Incomplete suite in runner JSON".
 - `affected tests` picks the runner the `test` script in `package.json` calls before looking at dependencies, so a Jest project that also lists Vitest no longer fails with "cannot find vitest".

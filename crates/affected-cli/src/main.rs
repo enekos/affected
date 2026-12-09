@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use affected_cli::command::{resolve_program, substitute};
-use affected_cli::{Command, Config, Context, Error, Format, USAGE, config, render};
+use affected_cli::{Command, Config, Context, Error, Format, Graph, USAGE, config, render};
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1).peekable();
@@ -92,7 +92,7 @@ fn run() -> Result<u8, Error> {
     }
     if let Some(file) = &github_summary {
         let mut summary = render::github_summary(&report, options.base.as_deref());
-        if args.mermaid {
+        if args.graph == Some(Graph::Mermaid) {
             summary = format!("{summary}\n{}\n", report.mermaid());
         }
         append(file, &summary)?;
@@ -111,8 +111,22 @@ fn run() -> Result<u8, Error> {
     }
 
     let format = args.format();
-    let output = if args.mermaid {
-        report.mermaid() + "\n"
+    let json = |value: &serde_json::Value| {
+        serde_json::to_string_pretty(value).map_err(|error| Error::Failed(error.to_string())).map(|text| text + "\n")
+    };
+    let explanation = args.explain.as_deref().map(|name| {
+        let limit = args.explain_limit.unwrap_or(affected_core::DEFAULT_EXPLAIN_LIMIT);
+        report.explain(name, limit).ok_or_else(|| Error::Failed(format!("no graph kept for entry \"{name}\"")))
+    });
+    let output = if let Some(explanation) = explanation {
+        let explanation = explanation?;
+        if format == Format::Json { json(&explanation.to_json())? } else { explanation.text() + "\n" }
+    } else if let Some(graph) = args.graph {
+        match graph {
+            Graph::Mermaid => report.mermaid() + "\n",
+            Graph::Dot => report.dot() + "\n",
+            Graph::Json => json(&report.graph().to_json())?,
+        }
     } else if args.null {
         render::list(&report, &options, format).into_iter().flat_map(|item| [item, "\0".to_owned()]).collect()
     } else {

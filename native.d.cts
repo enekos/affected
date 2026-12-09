@@ -22,6 +22,11 @@ export declare function expand(cwd: string, include: Array<string>, exclude: Arr
 /** The coverage report as JSON. */
 export declare function measureCoverage(options: NativeCoverageOptions): string
 
+export interface NativeChain {
+  side: string
+  files: Array<string>
+}
+
 export interface NativeCoverageOptions {
   cwd: string
   reports: Array<string>
@@ -64,6 +69,37 @@ export interface NativeEntryReport {
   reason?: string
   revision?: string
   traceSteps: Array<string>
+  explanation?: NativeExplanation
+}
+
+export interface NativeExplanation {
+  entry: string
+  chains: Array<NativeChain>
+  truncated: boolean
+}
+
+export interface NativeGraph {
+  entries: Array<NativeGraphEntry>
+  nodes: Array<NativeGraphNode>
+  edges: Array<NativeGraphEdge>
+}
+
+export interface NativeGraphEdge {
+  from: string
+  to: string
+  kind: string
+  side: string
+}
+
+export interface NativeGraphEntry {
+  name: string
+  roots: Array<string>
+}
+
+export interface NativeGraphNode {
+  path: string
+  kind: string
+  changed: boolean
 }
 
 /** `from`, `specifier`, or `from` with `pattern`: see `Link` in `index.ts`. */
@@ -84,6 +120,12 @@ export interface NativeOptions {
   globals?: Array<string>
   strict?: boolean
   mermaid?: boolean
+  /** `dot` or `json`: every entry's whole graph, in `dot` or `graph`. */
+  graph?: string
+  /** Entries to explain with every chain, in their `explanation`. */
+  explain?: Array<string>
+  /** Chains per changed file and side; 20 by default. */
+  explainLimit?: number
   trace?: Array<NativeTraceEdge>
   links?: Array<NativeLink>
   repos?: Array<NativeRepo>
@@ -98,6 +140,8 @@ export interface NativeRepo {
 
 export interface NativeReport {
   mermaid?: string
+  dot?: string
+  graph?: NativeGraph
   changed: Array<string>
   entries: Array<NativeEntryReport>
 }

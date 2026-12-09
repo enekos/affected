@@ -9,8 +9,8 @@ pub mod render;
 
 use std::path::{Path, PathBuf};
 
-use affected_core::{Entry, Options, TraceEdge};
-pub use args::{Args, Changed, Command, EntrySpec, Format, USAGE, is_glob};
+use affected_core::{Entry, KeepGraphs, Options, TraceEdge};
+pub use args::{Args, Changed, Command, EntrySpec, Format, Graph, USAGE, is_glob};
 pub use base::detect_base;
 pub use config::Config;
 
@@ -138,6 +138,15 @@ pub fn options(args: &Args, config: Option<Config>, context: Context<'_>) -> Res
     }
     if let Some(changed) = changed {
         options = options.changed(changed);
+    }
+    if let Some(name) = &args.explain {
+        if !options.entries.iter().any(|(entry, _)| entry == name) {
+            return Err(Error::Usage(format!("--explain names unknown entry \"{name}\"")));
+        }
+        options = options.graphs(KeepGraphs::Entries(vec![name.clone()]));
+    }
+    if matches!(args.graph, Some(Graph::Dot | Graph::Json)) {
+        options = options.graphs(KeepGraphs::All);
     }
     Ok(options)
 }

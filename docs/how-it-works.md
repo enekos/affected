@@ -23,6 +23,14 @@ deleted files count: the PR's own diff can no longer reach them, but the fork po
 Files that the diff did not touch are parsed once and shared between both graphs. Each breadth-first
 frontier is resolved in parallel, and the breadth-first parent of each file gives the shortest chain.
 
+`--explain` and `--graph dot|json` also keep every edge, not only the breadth-first tree, for the entries
+they need. `--explain` then lists the simple paths from an entry's roots to each changed file it
+reaches, per revision: a best-first search backwards from the changed file, ordered by the chain so far
+plus the distance to the nearest root, so the shortest chains come first. A chain stops at the first
+root it meets. Because simple paths grow combinatorially, each changed file gets at most
+`--explain-limit` chains (20) per revision, the search has a fixed work bound, and either cap sets
+`truncated`. A base chain made only of head edges is head's; the rest are imports the change removed.
+
 ## Entries
 
 | Entry | Roots | Resolution |

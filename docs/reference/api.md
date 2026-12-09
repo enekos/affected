@@ -33,6 +33,9 @@ throw on invalid input (see [errors](#errors)).
 | `trace` | `TraceEdge[]` | `[]` | Additional parent-to-child dependencies, optionally bound to a revision. |
 | `globals` | `string[]` | `[]` | Globs (relative to `cwd`) whose changes hit **every** entry. |
 | `links` | `Link[]` | `[]` | Dependencies no import shows: `{ from, to }`, `{ import, to }` or `{ from, match, to }`. See [links](../guides/links.html). |
+| `graph` | `'mermaid' \| 'dot' \| 'json'` | — | Include the PR diagram as `r.mermaid`, or every entry's whole graph as `r.dot` (Graphviz) or `r.graph` (nodes and edges, the [`--graph json` schema](cli.html#graph-json)). |
+| `explain` | `boolean \| Name[]` | — | Keep the whole graph of these entries (all with `true`) so `r.explain(name)` lists every chain. |
+| `explainLimit` | `number` | `20` | Chains per changed file and side for `explain`. |
 | `repos` | `Record<string, string \| { path, base?, changed? }>` | `{}` | Other checkouts, relative to `cwd`. A link target `'<name>:<glob>'` sees their changes. See [other repositories](../guides/links.html#other-repositories). |
 
 ## Selection policy and traced inputs
@@ -41,7 +44,7 @@ throw on invalid input (see [errors](#errors)).
 
 Lockfile changes follow resolved packages and transitive consumers on both revisions: npm package-lock and shrinkwrap v2/v3, pnpm v6 and v9 (peer-suffixed snapshots included), and Yarn Berry (v2+; a peer dependency counts as every locked package of that name). Adding or deleting a standalone npm v2/v3 lockfile in a subdirectory selects entries reaching that directory on either revision. Other missing snapshots, unsupported formats or versions, unresolved required lockfile dependencies and changes to lockfile settings, overrides or patches select every entry. Yarn classic (v1) and Bun lockfiles always select every entry. A global glob for a lockfile explicitly selects every entry.
 
-Pass observed dependencies as `trace: [{ from, to, revision }]`. Paths are relative to `cwd`. Use `head` or `base` to bind an observation to its snapshot. Omitting the revision applies the edge to both. `why(name)` returns the existing path array. `why(name, { details: true })` adds `reason` (`graph`, `link`, `trace`, `input`, `lockfile` or `unknown`), `revision` and `traceSteps` (the target of each traced edge along the chain). A strict fallback has reason `unknown` and an empty chain.
+Pass observed dependencies as `trace: [{ from, to, revision }]`. Paths are relative to `cwd`. Use `head` or `base` to bind an observation to its snapshot. Omitting the revision applies the edge to both. `why(name)` returns the existing path array. `explain(name)` returns every chain, `{ entry, chains: [{ side, files }], truncated }` (the [`--explain` schema](cli.html#explain-json)), for an entry the `explain` option names, and throws otherwise. `why(name, { details: true })` adds `reason` (`graph`, `link`, `trace`, `input`, `lockfile` or `unknown`), `revision` and `traceSteps` (the target of each traced edge along the chain). A strict fallback has reason `unknown` and an empty chain.
 
 ```ts
 import { nodeFileTrace } from '@vercel/nft'

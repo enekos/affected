@@ -62,7 +62,10 @@ export function selectThroughApp<Name extends string>(result: Affected<Name>, su
   })
   const viaApp = entries.filter(entry => entry.reason === 'app' || entry.reason === 'observed' || (appHit && entry.reason === 'unknown' && !entry.hits.length)).length
   const mermaid = result.mermaid?.replace(`Selected · ${APP_ENTRY}`, `App under test · selects ${viaApp} spec${viaApp === 1 ? '' : 's'}`)
-  return new Affected({ changed: [...result.changed], entries, ...(mermaid !== undefined && { mermaid }) })
+  return new Affected({
+    changed: [...result.changed], entries, ...(mermaid !== undefined && { mermaid }),
+    ...(result.dot !== undefined && { dot: result.dot }), ...(result.graph !== undefined && { graph: result.graph }),
+  })
 }
 
 function stored(entry: Entry) {
@@ -70,5 +73,6 @@ function stored(entry: Entry) {
     name: entry.name, files: [...entry.files], hits: [...entry.hits], chain: [...entry.chain], diagnostics: [...entry.diagnostics],
     selected: entry.hit, traceSteps: [...entry.traceSteps],
     ...(entry.reason !== undefined && { reason: entry.reason }), ...(entry.revision !== undefined && { revision: entry.revision }),
+    ...(entry.explanation !== undefined && { explanation: entry.explanation }),
   }
 }
