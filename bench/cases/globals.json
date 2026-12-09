@@ -1,0 +1,30 @@
+{
+  "description": "A changed file matching `--global` selects every entry.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    ".github/workflows/test.yml": "on: push\n",
+    "src/a.ts": "export const a = 1\n",
+    "src/b.ts": "export const b = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": ".github/workflows/test.yml",
+      "content": "on: [push, pull_request]\n"
+    }
+  ],
+  "args": [
+    "-g",
+    ".github/workflows/*.yml"
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "b": "src/b.ts"
+  },
+  "expect": {
+    "hit": [
+      "a",
+      "b"
+    ]
+  }
+}

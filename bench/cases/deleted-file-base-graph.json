@@ -1,0 +1,28 @@
+{
+  "description": "A deleted file is found through the base revision's graph.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/a.ts": "import { b } from './mid'\nexport const a = b\n",
+    "src/mid.ts": "export { b } from './b'\n",
+    "src/b.ts": "export const b = 1\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "delete",
+      "path": "src/b.ts"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

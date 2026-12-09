@@ -1,0 +1,28 @@
+{
+  "description": "`export *` re-exports are edges.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/index.ts": "export * from './lib'\n",
+    "src/lib.ts": "export const x = 1\n",
+    "src/other.ts": "export const y = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib.ts",
+      "content": "export const x = 2\n"
+    }
+  ],
+  "entries": {
+    "index": "src/index.ts",
+    "other": "src/other.ts"
+  },
+  "expect": {
+    "hit": [
+      "index"
+    ],
+    "notHit": [
+      "other"
+    ]
+  }
+}

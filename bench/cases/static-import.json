@@ -1,0 +1,29 @@
+{
+  "description": "A transitive static import reaches the changed file.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/a.ts": "import { b } from './b'\nexport const a = b\n",
+    "src/b.ts": "export { c as b } from './c'\n",
+    "src/c.ts": "export const c = 1\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/c.ts",
+      "content": "export const c = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "description": "`#imports` subpath patterns in package.json resolve.",
+  "base": {
+    "package.json": {
+      "name": "app",
+      "type": "module",
+      "imports": {
+        "#lib/*": "./src/lib/*.ts"
+      }
+    },
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "nodenext",
+        "moduleResolution": "nodenext"
+      }
+    },
+    "src/a.ts": "import { x } from '#lib/x'\nexport const a = x\n",
+    "src/lib/x.ts": "export const x = 1\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/x.ts",
+      "content": "export const x = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "description": "A Vite `?raw` query import keeps its edge.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "src/a.ts": "import d from './lib/d.ts?raw'\nexport const a = d\n",
+    "src/lib/d.ts": "export const d = 1\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/d.ts",
+      "content": "export const d = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

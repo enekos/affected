@@ -1,0 +1,37 @@
+{
+  "description": "`compilerOptions.paths` aliases resolve.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "baseUrl": ".",
+        "paths": {
+          "@lib/*": [
+            "src/lib/*"
+          ]
+        }
+      }
+    },
+    "src/a.ts": "import { x } from '@lib/x'\nexport const a = x\n",
+    "src/lib/x.ts": "export const x = 1\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/x.ts",
+      "content": "export const x = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

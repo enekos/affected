@@ -69,6 +69,7 @@
     "build:ts": "tsc -p tsconfig.json",
     "build": "pnpm build:native && pnpm build:ts",
     "test": "node --test test/*.test.ts",
+    "bench": "node bench/run.mjs",
     "typecheck": "tsc -p tsconfig.test.json",
     "prepublishOnly": "echo 'Publish with scripts/publish.sh' && exit 1",
     "version": "napi version"

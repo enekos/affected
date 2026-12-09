@@ -1,0 +1,52 @@
+{
+  "description": "A workspace package's `exports` subpath resolves to its source.",
+  "base": {
+    ".gitignore": "node_modules\n",
+    "package.json": {
+      "name": "root",
+      "private": true,
+      "dependencies": {
+        "@acme/ui": "workspace:*"
+      }
+    },
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "pkgs/ui/package.json": {
+      "name": "@acme/ui",
+      "exports": {
+        ".": "./src/index.ts",
+        "./button": "./src/button.ts"
+      }
+    },
+    "pkgs/ui/src/index.ts": "export const index = 1\n",
+    "pkgs/ui/src/button.ts": "export const button = 1\n",
+    "src/a.ts": "import { button } from '@acme/ui/button'\nexport const a = button\n",
+    "src/b.ts": "import { index } from '@acme/ui'\nexport const b = index\n"
+  },
+  "symlinks": {
+    "node_modules/@acme/ui": "../../pkgs/ui"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "pkgs/ui/src/button.ts",
+      "content": "export const button = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "b": "src/b.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "b"
+    ]
+  }
+}

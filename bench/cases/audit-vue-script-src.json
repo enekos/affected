@@ -1,0 +1,24 @@
+{
+  "description": "`<script src=\"./a.ts\">` in a Vue SFC is an edge.",
+  "known": "fix/core-silent-misses",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/S.vue": "<template><div/></template>\n<script lang=\"ts\" src=\"./a.ts\"></script>\n",
+    "src/a.ts": "export const a = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/a.ts",
+      "content": "export const a = 2\n"
+    }
+  ],
+  "entries": {
+    "s": "src/S.vue"
+  },
+  "expect": {
+    "hit": [
+      "s"
+    ]
+  }
+}

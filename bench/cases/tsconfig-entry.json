@@ -1,0 +1,36 @@
+{
+  "description": "A tsconfig.json entry owns the files it includes.",
+  "base": {
+    "app/tsconfig.json": {
+      "include": [
+        "src"
+      ]
+    },
+    "app/src/main.ts": "export const m = 1\n",
+    "lib/tsconfig.json": {
+      "include": [
+        "src"
+      ]
+    },
+    "lib/src/x.ts": "export const x = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "app/src/main.ts",
+      "content": "export const m = 2\n"
+    }
+  ],
+  "entries": {
+    "app": "app/tsconfig.json",
+    "lib": "lib/tsconfig.json"
+  },
+  "expect": {
+    "hit": [
+      "app"
+    ],
+    "notHit": [
+      "lib"
+    ]
+  }
+}

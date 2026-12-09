@@ -1,0 +1,23 @@
+{
+  "description": "A dynamic import built by `+` concatenation matches the files it can name.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/e.ts": "const l = 'de'\nimport('./locales/' + l + '.json')\n",
+    "src/locales/de.json": "{}\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/locales/de.json",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}
