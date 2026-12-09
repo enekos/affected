@@ -4,10 +4,11 @@ import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { annotations, blastRadius, formatPercent, marker, renderReport, shortfalls, upsertComment } from '../action/coverage.mjs'
+import { annotations, blastRadius, formatPercent, marker, renderReport, shortfalls, spawnCommand as actionSpawn, upsertComment } from '../action/coverage.mjs'
+import { spawnCommand } from '../src/spawn.ts'
 import type { CoverageReport } from '../src/coverage.ts'
 
 const counter = (covered: number, total: number) => ({ covered, total })
@@ -288,4 +289,23 @@ test('the Action measures a run, comments on the pull request and updates the co
   const failed = comments.get(1) ?? ''
   assert.match(failed, /> \[!CAUTION\]\n> The test command failed \(exit 3\)/)
   assert.match(failed, /- Coverage of changed lines 33\.3% is under the minimum 90%/)
+})
+
+test('the Action starts the CLI without a shell, as the CLI starts commands', () => {
+  const env = { PATH: ['C:\\bin', 'C:\\node'].join(';'), PATHEXT: '.EXE;.CMD' }
+  const files = new Set([join('C:\\node', 'npx.CMD'), join('C:\\bin', 'affected.EXE'), 'C:\\node/node_modules/.bin/affected.cmd'])
+  const exists = (path: string) => files.has(path)
+  const cases: [string, string[]][] = [
+    ['npx', ['--yes', '@enekos/affected@0.6.0', 'tests', '--base', 'origin/main', 'a b', 'x&y', '"q"', 'd\\', '%PATH%']],
+    ['affected', ['--json']],
+    ['C:\\node/node_modules/.bin/affected', ['|']],
+    ['missing', ['a b']],
+  ]
+  for (const platform of ['win32', 'linux'] as const) {
+    for (const [program, args] of cases) {
+      assert.deepEqual(actionSpawn(program, args, platform, env, exists), spawnCommand(program, args, platform, env, exists), `${platform} ${program}`)
+    }
+  }
+  // PATH splits on ';' only where Windows paths resolve.
+  if (sep === '\\') assert.equal(actionSpawn('npx', ['a b'], 'win32', env, exists).file, 'cmd.exe')
 })

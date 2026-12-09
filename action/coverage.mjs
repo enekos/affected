@@ -3,8 +3,8 @@
 // pull request comment up to date with both. Inputs arrive as INPUT_* variables; see coverage/action.yml.
 // Plain JavaScript: it runs on whatever Node the workflow set up.
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
-import { dirname, relative, resolve, sep } from 'node:path'
+import { appendFileSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { delimiter, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /**
@@ -450,6 +450,49 @@ function parseJson(text) {
   }
 }
 
+/** Characters cmd.exe treats specially; each is escaped with `^`. */
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g
+/** npm and pnpm shims in node_modules/.bin, which run the command line through cmd.exe a second time. */
+const CMD_SHIM = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i
+
+/** @param {string} arg @param {boolean} shim */
+function quoteCmdArgument(arg, shim) {
+  const quoted = `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`.replace(CMD_META, '^$1')
+  return shim ? quoted.replace(CMD_META, '^$1') : quoted
+}
+
+/** @param {string} path */
+function isFile(path) {
+  try {
+    return statSync(path).isFile()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * How to start `program` without a shell interpreting its arguments: on Windows a .cmd or .bat shim
+ * (npx, pnpm) runs through cmd.exe with every argument quoted. A copy of src/spawn.ts's spawnCommand,
+ * since this script runs without a build; test/coverage-action.test.ts keeps the two in step.
+ * @param {string} program @param {readonly string[]} args
+ * @param {NodeJS.Platform} [platform] @param {NodeJS.ProcessEnv} [env] @param {(path: string) => boolean} [exists]
+ * @returns {{ file: string, args: readonly string[], windowsVerbatimArguments: boolean }}
+ */
+export function spawnCommand(program, args, platform = process.platform, env = process.env, exists = isFile) {
+  if (platform !== 'win32') return { file: program, args, windowsVerbatimArguments: false }
+  const extensions = (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+  /** @param {string} path */
+  const candidates = path => [...(extname(path) ? [path] : []), ...extensions.map(ext => path + ext)]
+  const dirs = /[\\/:]/.test(program) ? [] : (env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean)
+  const resolved = /[\\/:]/.test(program)
+    ? candidates(program).find(exists)
+    : dirs.map(dir => candidates(join(dir, program)).find(exists)).find(Boolean)
+  if (!resolved || !/\.(cmd|bat)$/i.test(resolved)) return { file: resolved ?? program, args, windowsVerbatimArguments: false }
+  const shim = CMD_SHIM.test(resolved)
+  const line = [resolved.replace(CMD_META, '^$1'), ...args.map(arg => quoteCmdArgument(arg, shim))].join(' ')
+  return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true }
+}
+
 /**
  * @param {string[]} command
  * @param {string[]} args
@@ -458,12 +501,13 @@ function parseJson(text) {
 function cli(command, args, { stderr = true } = {}) {
   const [program, ...rest] = command
   if (!program) throw new Error('no affected command')
-  return spawnSync(program, [...rest, ...args], {
+  // No shell: arguments reach the CLI as they are, on Windows too.
+  const start = spawnCommand(program, [...rest, ...args])
+  return spawnSync(start.file, start.args, {
     encoding: 'utf8',
     maxBuffer: 1 << 30,
     stdio: ['inherit', 'pipe', stderr ? 'inherit' : 'pipe'],
-    // Windows resolves npx to a .cmd shim, which only a shell can start.
-    shell: process.platform === 'win32',
+    windowsVerbatimArguments: start.windowsVerbatimArguments,
   })
 }
 
