@@ -1,6 +1,5 @@
 {
   "description": "With `jsx: react-jsx`, a .tsx file implicitly imports `react/jsx-runtime`, so a React bump selects it.",
-  "known": "fix/core-silent-misses",
   "base": {
     ".gitignore": "node_modules\n",
     "package.json": {

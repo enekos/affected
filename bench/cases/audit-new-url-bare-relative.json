@@ -1,6 +1,5 @@
 {
   "description": "`new URL('lib/c.ts', import.meta.url)` (no leading ./) is an edge.",
-  "known": "fix/core-silent-misses",
   "base": {
     "tsconfig.json": {
       "compilerOptions": {

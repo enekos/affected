@@ -1,6 +1,5 @@
 {
   "description": "Every `exports` condition counts: `@acme/ui` reaches its `development` target too.",
-  "known": "fix/core-silent-misses",
   "base": {
     ".gitignore": "node_modules\n",
     "package.json": {

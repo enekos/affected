@@ -1,6 +1,5 @@
 {
   "description": "`<script src=\"./a.ts\">` in a Vue SFC is an edge.",
-  "known": "fix/core-silent-misses",
   "base": {
     "tsconfig.json": "{}\n",
     "src/S.vue": "<template><div/></template>\n<script lang=\"ts\" src=\"./a.ts\"></script>\n",

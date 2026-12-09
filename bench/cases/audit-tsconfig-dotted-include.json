@@ -1,6 +1,5 @@
 {
   "description": "A tsconfig `include` of a directory with a dot in its name (`src/lib.v2`) owns its files.",
-  "known": "fix/core-silent-misses",
   "base": {
     "my.app/tsconfig.json": {
       "include": [

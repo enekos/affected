@@ -1,6 +1,5 @@
 {
   "description": "Every `exports` condition counts: `b` reaches its `browser` target too.",
-  "known": "fix/core-silent-misses",
   "base": {
     ".gitignore": "node_modules\n",
     "package.json": {

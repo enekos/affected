@@ -1,6 +1,5 @@
 {
   "description": "`new URL(`./w/${n}.ts`, import.meta.url)` matches the files the template can name.",
-  "known": "fix/core-silent-misses",
   "base": {
     "tsconfig.json": {
       "compilerOptions": {

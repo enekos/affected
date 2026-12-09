@@ -1,6 +1,5 @@
 {
   "description": "Every `#imports` condition counts: `#cfg` reaches its `default` target too.",
-  "known": "fix/core-silent-misses",
   "base": {
     ".gitignore": "node_modules\n",
     "package.json": {

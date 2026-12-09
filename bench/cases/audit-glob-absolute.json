@@ -1,6 +1,5 @@
 {
   "description": "A root-absolute `import.meta.glob('/src/pages/*.ts')` reaches the files it matches.",
-  "known": "fix/core-silent-misses",
   "base": {
     "tsconfig.json": {
       "compilerOptions": {

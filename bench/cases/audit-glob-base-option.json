@@ -1,6 +1,5 @@
 {
   "description": "`import.meta.glob('./*.ts', { base: './pages' })` resolves against `base`.",
-  "known": "fix/core-silent-misses",
   "base": {
     "tsconfig.json": {
       "compilerOptions": {

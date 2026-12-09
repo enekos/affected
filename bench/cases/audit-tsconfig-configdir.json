@@ -1,6 +1,5 @@
 {
   "description": "`${configDir}` in an extended tsconfig's `include` resolves against the extending config.",
-  "known": "fix/core-silent-misses",
   "base": {
     "base/tsconfig.json": {
       "include": [

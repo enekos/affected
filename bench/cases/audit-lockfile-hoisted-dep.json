@@ -1,6 +1,5 @@
 {
   "description": "A lockfile bump of a transitive dependency selects entries that import it undeclared (hoisted) or through its parent.",
-  "known": "fix/core-silent-misses",
   "base": {
     ".gitignore": "node_modules\n",
     "package.json": {

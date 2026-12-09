@@ -1,6 +1,5 @@
 {
   "description": "A template-literal import whose expression can hold `/` matches nested files (`./pages/${p}.ts` with p = \"a/b\").",
-  "known": "fix/core-silent-misses",
   "base": {
     "tsconfig.json": "{}\n",
     "src/e.ts": "const p = \"a/b\"\nimport(`./pages/${p}.ts`)\n",

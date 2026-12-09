@@ -1,6 +1,5 @@
 {
   "description": "`createRequire(import.meta.url)` then `req('./x')` is an edge.",
-  "known": "fix/core-silent-misses",
   "base": {
     "tsconfig.json": {
       "compilerOptions": {
