@@ -116,9 +116,10 @@ impl Resolver {
     }
 
     /// Where the machine that wrote `name` had the repository, given the file `name` turned out
-    /// to be: `name` less the components of that file's place under the root.
+    /// to be: `name` less the components of that file's place under the root. A rooted name
+    /// counts though it has no drive: on Windows, `/home/runner/...` from a Linux report.
     pub(crate) fn root_of(&self, name: &Path, found: &Path) -> Option<PathBuf> {
-        if !name.is_absolute() {
+        if !name.has_root() {
             return None;
         }
         let relative = self.relative(found)?;
