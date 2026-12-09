@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 - `affected coverage` accepts `-b` for `--base`, like `affected` itself.
 - Globs in entry paths expand in the API and in `affected.config` (both CLIs), as they already did in `--entry`. A path that exists is still literal, so `app/[id]/page.tsx` stays itself.
 - Fixed changes the graph missed without a diagnostic:
+  - A workspace package imported before `install`, or whose `main`/`exports` point at an unbuilt or gitignored `dist/` (`build/`, `lib/`, the package tsconfig's `outDir`), was a leaf even under `--strict`. It is now found from the workspace globs (`pnpm-workspace.yaml`, or `workspaces` in `package.json`) and followed to its source: `exports` targets that are source (a `source` condition, say), output mapped back through the tsconfig's `outDir` → `rootDir`, or `src/index.*`. When nothing maps it is a diagnostic. A `packageSource` link still overrides it.
+  - Workspace packages on the base revision come from that revision's workspace globs and manifests, not from the working tree's `node_modules`, so a package the change adds, removes or renames resolves on both sides.
   - A wildcard-free tsconfig `include` entry with a dot in its last segment (`src/lib.v2`, or `.` in a directory named `my.app`) included nothing; it now matches a file or a directory of that name.
   - `${configDir}` in an extended tsconfig's `files`, `include`, `exclude` and `outDir` is the directory of the config being built.
   - A tsconfig `extends` naming a package subpath through its `exports` (`"@acme/tsconfig/base"`) or a `#` import is followed.

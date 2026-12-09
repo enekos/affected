@@ -93,6 +93,7 @@ struct Merged {
     allow_js: Option<bool>,
     conditions: Option<Vec<String>>,
     out_dir: Option<PathBuf>,
+    root_dir: Option<PathBuf>,
     jsx: Option<String>,
     jsx_import_source: Option<String>,
 }
@@ -108,6 +109,45 @@ pub(crate) fn resolution<S: Source>(source: &S, path: &Path) -> Result<Resolutio
     let (merged, configs, _) = config_chain(source, path)?;
     let jsx = Jsx::new(merged.jsx.as_deref(), merged.jsx_import_source);
     Ok(Resolution { configs, conditions: merged.conditions.unwrap_or_default(), jsx })
+}
+
+/// Where `tsc` writes a project's output and where that output's sources live: `outDir`
+/// and `rootDir`, or, without `rootDir`, the directory every `include` pattern lies under.
+/// `None` when the config does not load or sets no `outDir`.
+pub(crate) fn layout<S: Source>(source: &S, path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let (merged, _, _) = config_chain(source, path).ok()?;
+    let out_dir = merged.out_dir?;
+    let root_dir = merged.root_dir.or_else(|| {
+        let (dir, patterns) = merged.include?;
+        let prefixes: Vec<PathBuf> = patterns
+            .iter()
+            .map(|pattern| {
+                let mut prefix = dir.clone();
+                prefix.extend(pattern.split('/').take_while(|segment| !has_wildcard(segment)));
+                let prefix = normalize(&prefix);
+                // A wildcard-free pattern may name a file; its sources are its directory's.
+                match source.metadata(&prefix) {
+                    Ok(metadata) if metadata.is_file() => prefix.parent().map(Path::to_path_buf).unwrap_or(prefix),
+                    _ => prefix,
+                }
+            })
+            .collect();
+        common_ancestor(&prefixes)
+    })?;
+    Some((out_dir, root_dir))
+}
+
+/// The deepest directory holding every path, or `None` when there are none.
+fn common_ancestor(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut common = paths.first()?.clone();
+    for path in paths {
+        while !path.starts_with(&common) {
+            if !common.pop() {
+                return None;
+            }
+        }
+    }
+    Some(common)
 }
 
 fn config_chain<S: Source>(source: &S, path: &Path) -> Result<ConfigChain, Error> {
@@ -295,6 +335,10 @@ fn merge(merged: &mut Merged, value: &Value, dir: &Path, leaf: &Path) {
         .out_dir
         .take()
         .or_else(|| option("outDir").and_then(Value::as_str).map(|out| normalize(&dir.join(substitute(out, leaf)))));
+    merged.root_dir = merged
+        .root_dir
+        .take()
+        .or_else(|| option("rootDir").and_then(Value::as_str).map(|root| normalize(&dir.join(substitute(root, leaf)))));
 }
 
 fn has_wildcard(segment: &str) -> bool {

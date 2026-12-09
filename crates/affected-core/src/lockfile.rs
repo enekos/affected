@@ -6,7 +6,7 @@
 //! removed standalone npm install.
 mod npm;
 mod pnpm;
-mod yaml;
+pub(crate) mod yaml;
 mod yarn;
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -15,6 +15,10 @@ pub(crate) trait Source: FileSystem + Clone + 'static {
 
     /// Whether `path` has the same contents here as in the working tree.
     fn matches_disk(&self, path: &Path) -> bool;
+
+    /// Whether this tree tracks a file or directory at `path`; `None` when it cannot tell,
+    /// as the working tree cannot without asking git.
+    fn is_tracked(&self, path: &Path) -> Option<bool>;
 }
 
 /// The working tree.
@@ -77,6 +81,10 @@ impl Source for Disk {
 
     fn matches_disk(&self, _path: &Path) -> bool {
         true
+    }
+
+    fn is_tracked(&self, _path: &Path) -> Option<bool> {
+        None
     }
 }
 
@@ -236,5 +244,9 @@ impl Source for GitTree {
 
     fn matches_disk(&self, path: &Path) -> bool {
         !self.0.links.contains_key(path) && !self.0.differs.contains(path)
+    }
+
+    fn is_tracked(&self, path: &Path) -> Option<bool> {
+        Some(self.0.blobs.contains_key(path) || self.0.dirs.contains(path))
     }
 }

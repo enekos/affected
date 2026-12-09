@@ -71,6 +71,15 @@ in `why`.
   hits. Every target an `exports` or `imports` entry names is an edge, whichever condition selects it
   (`browser`, `development`, …), except the module kind and declaration conditions the importer rules out
   (`require` for an ESM import, `types` without type imports).
+- **Workspaces** are read from each revision's own `pnpm-workspace.yaml`, or `workspaces` in its root
+  `package.json` (npm, Yarn), so a package the change adds, removes or renames resolves on each side as
+  that side declares it. A bare import of a workspace package that does not resolve (before `install`),
+  resolves into a build output directory git ignores (`dist`, `build`, `lib`, or the package tsconfig's
+  `outDir`), or resolves outside the package this revision declares under that name, is followed to its
+  source: the `exports` targets or `main`/`module`/`types` that are source; an output path mapped back
+  through the tsconfig's `outDir` → `rootDir` (or the directory its `include` covers), else `src/`; else
+  `src/index.*`. When nothing maps, the import is a diagnostic, never a silent leaf. A `packageSource`
+  link naming the package overrides all of this.
 - **Installed packages** are leaves. Each stands for its version range in the nearest `package.json` that
   declares it — a node shown as `package.json#zod`. A diff hits that node only when the range changes,
   so bumping `zod` hits exactly the files importing `zod`, and editing `scripts` hits nothing. A package
@@ -86,7 +95,8 @@ in `why`.
 
 ## Limits
 
-- The base graph reads `node_modules` from the working tree's install, not the base revision's.
+- The base graph reads `node_modules` from the working tree's install, not the base revision's. Workspace
+  packages are the exception: their names and locations come from the base revision's workspace globs.
 - An import whose case differs from the file (`./Foo` for `foo.ts`) resolves on macOS but is not matched
   to the changed path.
 - Bundler-only aliases (Vite/webpack `resolve.alias`) are not read; mirror them in tsconfig `paths`, or
@@ -95,8 +105,8 @@ in `why`.
   cannot be loaded before that step. As an entry it is an error; for file entries its directory resolves
   without it, so relative imports are still followed, `paths` aliases are not, and each file reports the
   missing config as a diagnostic.
-- An installed workspace package is followed to its source; before `install`, or when its `main` points at
-  an unbuilt `dist/`, it is a leaf. A [`packageSource` link](guides/links.html#workspace-packages-consumed-through-their-build-output)
+- A workspace package whose source is not where `exports`, its tsconfig or `src/` say (a generated
+  package, a custom build layout) is a diagnostic. A [`packageSource` link](guides/links.html#workspace-packages-consumed-through-their-build-output)
   points it at the source.
 
 See the [roadmap](https://github.com/enekos/affected/blob/main/ROADMAP.md) for what is planned.

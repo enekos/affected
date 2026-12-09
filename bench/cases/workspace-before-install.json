@@ -1,0 +1,47 @@
+{
+  "description": "A pnpm workspace package imported before `install` (no node_modules) is followed to its source from the workspace globs.",
+  "base": {
+    ".gitignore": "node_modules\n",
+    "pnpm-workspace.yaml": "packages:\n  - 'pkgs/*'\n",
+    "package.json": {
+      "name": "root",
+      "private": true
+    },
+    "app/package.json": {
+      "name": "app",
+      "dependencies": {
+        "@acme/ui": "workspace:*"
+      }
+    },
+    "app/a.ts": "import { button } from '@acme/ui/button'\nexport const a = button\n",
+    "app/b.ts": "import { index } from '@acme/ui'\nexport const b = index\n",
+    "pkgs/ui/package.json": {
+      "name": "@acme/ui",
+      "exports": {
+        ".": "./src/index.ts",
+        "./button": "./src/button.ts"
+      }
+    },
+    "pkgs/ui/src/index.ts": "export const index = 1\n",
+    "pkgs/ui/src/button.ts": "export const button = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "pkgs/ui/src/button.ts",
+      "content": "export const button = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "app/a.ts",
+    "b": "app/b.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "b"
+    ]
+  }
+}

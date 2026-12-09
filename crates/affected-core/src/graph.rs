@@ -8,11 +8,13 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::bindings::{Binding, Changes};
+use crate::git::Git;
 use crate::imports::{self, Kind, Specifier};
 use crate::links::{Links, Target};
 use crate::manifest::{self, Manifests};
 use crate::source::Source;
 use crate::tsconfig;
+use crate::workspace::Workspace;
 use crate::{Entry, Error, TraceEdge};
 
 /// Parsed module requests per file. Files identical to the working tree share one entry
@@ -261,6 +263,8 @@ pub(crate) struct Shared<'a> {
     pub(crate) trace: &'a [TraceEdge],
     pub(crate) links: &'a Links,
     pub(crate) foreign: &'a [PathBuf],
+    /// Tells ignored build output from source in the working tree.
+    pub(crate) git: Option<&'a Git>,
 }
 
 /// Builds entry graphs over one revision. Resolvers and each file's resolved dependencies
@@ -272,6 +276,8 @@ pub(crate) struct Walker<'c, S: Source> {
     types: bool,
     parses: &'c ParseCache,
     manifests: Manifests,
+    /// This revision's workspace packages, read from its own globs and manifests.
+    workspace: Workspace,
     resolvers: Mutex<ResolverCache<S>>,
     configs: Mutex<FxHashMap<PathBuf, Arc<FileConfig>>>,
     trace: FxHashMap<PathBuf, Vec<PathBuf>>,
@@ -287,12 +293,14 @@ impl<'c, S: Source> Walker<'c, S> {
             let (from, to) = (crate::absolute(shared.cwd, &edge.from), crate::absolute(shared.cwd, &edge.to));
             traced.entry(from).or_default().push(to);
         }
+        let workspace = Workspace::discover(&source, shared.root, shared.cwd, shared.git);
         Self {
             source,
             root: shared.root.to_path_buf(),
             types: shared.types,
             parses,
             manifests: Manifests::default(),
+            workspace,
             resolvers: Mutex::default(),
             configs: Mutex::default(),
             trace: traced,
@@ -559,23 +567,26 @@ impl<'c, S: Source> Walker<'c, S> {
         // for package specifiers when the file extension does not determine its emit.
         let ambiguous = static_import && matches!(ext, Some("ts" | "tsx")) && !request.starts_with('.');
         let modes: &[bool] = if ambiguous { &[false, true] } else { std::slice::from_ref(&require) };
+        let linked = self.links.of_import(file, request);
+        // A link naming the request overrides where a workspace package's source is.
+        let workspace = linked.is_none();
         let mut resolved = false;
         for &require in modes {
             let mode = |types| Mode { require, types };
             if !spec.type_only {
                 let resolver = self.resolver(context, Mode { require, types: false });
-                resolved |= self.resolve_module(&resolver, mode(false), file, request, &mut deps.files);
+                resolved |= self.resolve_module(&resolver, mode(false), file, request, workspace, deps);
             }
             if self.types {
                 let resolver = self.resolver(context, Mode { require, types: true });
-                let typed = self.resolve_module(&resolver, mode(true), file, request, &mut deps.files);
+                let typed = self.resolve_module(&resolver, mode(true), file, request, workspace, deps);
                 if spec.type_only {
                     resolved |= typed;
                 }
             }
         }
         // A linked request is accounted for even when nothing is there to resolve.
-        if let Some(targets) = self.links.of_import(file, request) {
+        if let Some(targets) = linked {
             resolved = true;
             for target in &targets {
                 self.resolve_target(target, deps);
@@ -626,17 +637,29 @@ impl<'c, S: Source> Walker<'c, S> {
         mode: Mode,
         file: &Path,
         request: &str,
-        found: &mut Vec<PathBuf>,
+        workspace: bool,
+        deps: &mut Dependencies,
     ) -> bool {
         let resolution = resolver.resolve_file(file, request);
         if let Err(ResolveError::Builtin { .. }) = resolution {
             return true;
         }
         let bare = package_name(request);
+        let package = bare.filter(|_| workspace).and_then(|name| self.workspace.package(name).map(|p| (name, p)));
+        let found = &mut deps.files;
+        // A workspace package resolved to its ignored build output, to another revision's
+        // layout through the working tree's `node_modules`, or not at all (before `install`)
+        // is followed to its source in this revision.
+        let mut unsourced = true;
         if let Ok(resolution) = &resolution
             && is_followed(&self.root, resolution.path())
         {
-            found.push(resolution.path().to_path_buf());
+            let path = resolution.path();
+            let built = package.is_some_and(|(_, package)| package.is_built(path));
+            unsourced = package.is_some_and(|(_, package)| built || !package.contains(path));
+            if !built {
+                found.push(path.to_path_buf());
+            }
             // Package exports and package imports depend on the manifest selecting the implementation.
             if (request.starts_with('#')
                 || resolution.package_json().is_some_and(|pkg| bare.is_some() && pkg.name() == bare))
@@ -647,11 +670,32 @@ impl<'c, S: Source> Walker<'c, S> {
                 self.resolve_conditions(resolver, mode, package.realpath(), request, bare, found);
             }
         }
+        let mut sourced = false;
+        if let Some((name, package)) = package
+            && unsourced
+        {
+            let sources = self.workspace.sources(&self.source, name, request);
+            sourced = !sources.is_empty();
+            if sourced {
+                found.extend(sources.iter().cloned());
+                found.push(package.manifest().to_path_buf());
+            } else {
+                let message = format!(
+                    "workspace package {name} has no source to follow for {request}; declare one with a packageSource link"
+                );
+                if !deps.unknown.contains(&message) {
+                    deps.unknown.push(message);
+                }
+            }
+        }
         // An installed package, or one that does not resolve: the dependency its nearest manifest declares.
         if let Some(name) = bare
             && let Some(manifest) = self.manifests.declaring(&self.source, &self.root, file, name)
         {
             found.push(manifest::dependency_node(&manifest, name));
+            return true;
+        }
+        if sourced {
             return true;
         }
         // An undeclared package hoisted beside a declared one: what the lockfile installs under its name.

@@ -16,6 +16,7 @@ mod mermaid;
 mod source;
 mod stack;
 mod tsconfig;
+mod workspace;
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -321,7 +322,7 @@ pub fn analyze(options: &Options) -> Result<Report, Error> {
     foreign.extend(changed.extract_if(.., |path| links.is_foreign(&root, path)));
     foreign.sort();
     foreign.dedup();
-    let scope = Scope { cwd: &cwd, root: &root, links, foreign };
+    let scope = Scope { cwd: &cwd, root: &root, links, foreign, git: git.as_ref() };
     if !options.uncommitted
         && let (Some(_), Some(git)) = (&fork_point, &git)
     {
@@ -338,6 +339,7 @@ struct Scope<'a> {
     links: Links,
     /// Changed files of the other repositories.
     foreign: Vec<PathBuf>,
+    git: Option<&'a Git>,
 }
 
 fn analyze_trees(
@@ -357,8 +359,8 @@ fn analyze_trees(
     let base_cache = ParseCache::new(!bindings.is_empty());
     // Two committed snapshots can both differ from disk *and* from one another.
     let cache = if options.uncommitted { &head_cache } else { &base_cache };
-    let Scope { cwd, root, links, foreign } = scope;
-    let shared = Shared { root, cwd, types: options.types, trace: &options.trace, links, foreign };
+    let Scope { cwd, root, links, foreign, git } = scope;
+    let shared = Shared { root, cwd, types: options.types, trace: &options.trace, links, foreign, git: *git };
     let head = Walker::new(tree, &head_cache, "head", &shared);
     let base = base_tree.map(|tree| Walker::new(tree, cache, "base", &shared));
     for (_, entry) in entries {
