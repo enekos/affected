@@ -86,6 +86,16 @@ impl FileReport {
         totals
     }
 
+    /// The count that answers for `line`: from the per-line table when the file was read, else
+    /// from the lines the report counted.
+    pub(crate) fn hits(&self, line: u32) -> Option<u64> {
+        if self.attributed.is_empty() {
+            let at = self.lines.binary_search_by_key(&line, |hits| hits.line).ok()?;
+            return self.lines.get(at).map(|hits| hits.hits);
+        }
+        self.attributed.get(line.checked_sub(1)? as usize).copied().flatten()
+    }
+
     /// Uncovered lines as inclusive ranges.
     #[must_use]
     pub fn uncovered(&self) -> Vec<(u32, u32)> {
@@ -178,8 +188,13 @@ pub enum Format {
     Markdown,
 }
 
-fn percent(counter: Counter) -> String {
-    counter.percent().map_or_else(|| "—".to_owned(), |percent| format!("{percent:.1}%"))
+/// To one decimal, rounded down: 99.96% of lines is not all of them.
+pub(crate) fn percent(counter: Counter) -> String {
+    if counter.total == 0 {
+        return "—".to_owned();
+    }
+    let tenths = u128::from(counter.covered.min(counter.total)) * 1000 / u128::from(counter.total);
+    format!("{}.{}%", tenths / 10, tenths % 10)
 }
 
 /// How many ranges a table row lists before it says how many more there are.
@@ -349,7 +364,15 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
-    use super::ranges;
+    use super::{Counter, percent, ranges};
+
+    #[test]
+    fn percentages_round_down() {
+        assert_eq!(percent(Counter { covered: 9996, total: 10000 }), "99.9%");
+        assert_eq!(percent(Counter { covered: 2, total: 3 }), "66.6%");
+        assert_eq!(percent(Counter { covered: 7, total: 7 }), "100.0%");
+        assert_eq!(percent(Counter { covered: 0, total: 0 }), "—");
+    }
 
     #[test]
     fn neighbouring_lines_collapse() {

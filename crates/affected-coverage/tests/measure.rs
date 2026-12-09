@@ -406,6 +406,42 @@ fn holds_changed_lines_against_what_ran() {
 }
 
 #[test]
+fn a_checkout_of_an_older_commit_after_the_run_makes_the_counts_stale() {
+    let project = Project::new();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    let git_at = |at: u64, args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(project.path())
+            .args(args)
+            .env("GIT_COMMITTER_DATE", format!("@{at} +0000"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    project.git(&["add", "-A"]);
+    git_at(now - 7200, &["commit", "-qm", "old"]);
+    project.write("src/math.js", &MATH.replace("return a + b;", "return b + a;"));
+    project.git(&["add", "-A"]);
+    git_at(now - 7100, &["commit", "-qm", "new"]);
+    project.write("cov.info", "SF:src/math.js\nDA:1,1\nDA:2,1\nend_of_record\n");
+    let report = fs::File::options().write(true).open(project.path().join("cov.info")).unwrap();
+    report.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    let options = Options { inputs: vec![PathBuf::from("cov.info")], ..project.options() };
+    assert_eq!(file(&project.measure(&options), "src/math.js").stale, None);
+
+    // The file is as `HEAD` has it and no commit came after the run, but it is not what ran.
+    git_at(now, &["checkout", "-q", "HEAD~1"]);
+    project.touch("src/math.js");
+    assert!(file(&project.measure(&options), "src/math.js").stale.is_some());
+
+    // Back where the run was, the counts stand again.
+    git_at(now, &["checkout", "-q", "main"]);
+    project.touch("src/math.js");
+    assert_eq!(file(&project.measure(&options), "src/math.js").stale, None);
+}
+
+#[test]
 fn refuses_to_place_counts_on_a_file_edited_after_the_run() {
     let project = Project::new();
     project.commit();
@@ -540,6 +576,48 @@ fn reads_lcov_and_istanbul_reports() {
     assert_eq!((hit(2), hit(6), hit(7)), (Some(4), Some(2), Some(0)));
     assert_eq!(functions(math).first().copied(), Some(("add", 4)));
     assert!(math.branches.iter().any(|branch| branch.line == 6 && branch.arms == [0, 2]));
+}
+
+#[test]
+fn filters_apply_to_files_a_report_names_that_are_not_here() {
+    let project = Project::new();
+    project.write(
+        "coverage/lcov.info",
+        "SF:src/math.js\nDA:2,1\nend_of_record\nSF:/ci/work/node_modules/dep/index.js\nDA:1,0\nend_of_record\n\
+         SF:gone/old.js\nDA:1,0\nend_of_record\n",
+    );
+    let options = Options { inputs: vec![PathBuf::from("coverage/lcov.info")], ..project.options() };
+    assert_eq!(paths(&project.measure(&options)), ["/ci/work/node_modules/dep/index.js", "gone/old.js", "src/math.js"]);
+    let included = project.measure(&Options { include: vec!["src".to_owned()], ..options.clone() });
+    assert_eq!(paths(&included), ["src/math.js"]);
+    let excluded =
+        project.measure(&Options { exclude: vec!["**/node_modules/**".to_owned(), "gone".to_owned()], ..options });
+    assert_eq!(paths(&excluded), ["src/math.js"]);
+}
+
+#[test]
+fn a_line_far_past_the_end_of_a_missing_file_costs_nothing() {
+    let project = Project::new();
+    project.write("cov.info", "SF:gone.js\nDA:2,0\nDA:3000000000,1\nend_of_record\n");
+    let report = project.measure(&Options { inputs: vec![PathBuf::from("cov.info")], ..project.options() });
+    assert_eq!(lines(file(&report, "gone.js")), [(2, 0), (3_000_000_000, 1)]);
+}
+
+#[test]
+fn a_report_from_another_checkout_places_a_file_at_the_top_by_its_siblings() {
+    let project = Project::new();
+    project.write("index.js", "export const top = 1;\n");
+    project.commit();
+    project.write(
+        "coverage/lcov.info",
+        "SF:/home/runner/work/r/r/index.js\nDA:1,1\nend_of_record\n\
+         SF:/home/runner/work/r/r/src/math.js\nDA:2,1\nend_of_record\n\
+         SF:/elsewhere/index.js\nDA:1,1\nend_of_record\n",
+    );
+    let report = project.measure(&Options { inputs: vec![PathBuf::from("coverage/lcov.info")], ..project.options() });
+    // A bare name under some other root is still a guess.
+    assert_eq!(paths(&report), ["/elsewhere/index.js", "index.js", "src/math.js"]);
+    assert_eq!(lines(file(&report, "index.js")), [(1, 1)]);
 }
 
 #[test]

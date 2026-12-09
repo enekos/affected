@@ -97,7 +97,14 @@ The comment holds:
   called, and stale reports.
 
 The same report goes to the job summary, and changed lines no test ran are annotated on the diff. A
-failed test command or an unmet minimum fails the step after the comment is written.
+failed test command or an unmet minimum fails the step after the comment is written; the comment shows
+both, and the step exits with the command's code, or 1 for a minimum alone. Line links point at the
+commit that was checked out and measured: on a pull request, its merge commit.
+
+The comment updated is the one that starts with the `key`'s marker and was written by the token's
+identity: the user of a personal access token, or `github-actions[bot]` for `github.token`. A comment
+anyone else starts with the marker is left alone. When the report outgrows a comment, the folded
+sections go first, then rows of the changed-file table, with a line counting the files left out.
 
 | Input | Default | |
 |---|---|---|

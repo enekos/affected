@@ -33,6 +33,13 @@ All notable changes to this project are documented here. The format follows
 - A failed analysis under a command still writes `$GITHUB_OUTPUT` (`any=true`, every entry). With `tests`, a runner that cannot list its test files runs the command on the full suite instead of exiting 2.
 - `--types` overrides `types: false` in the config; the Node CLI prints its version with `-V`; `affected … --` without a command is an error; a missing `$GITHUB_OUTPUT` or `$GITHUB_STEP_SUMMARY` fails with one line before anything is printed.
 - The standalone binary gains `--format`, `-z`, `--no-strict`, `--no-config`, `--github-summary` and a command after `--`. `affected tests` and `affected.config.ts` say they need the Node CLI.
+- `affected coverage` applies `--include` and `--exclude` to files a report names that are not on disk, by their repository path when they have one, else as written.
+- `affected coverage` places a file at the top of the repository named by a report from another checkout (`/home/runner/work/r/r/index.js`): the report's other files give that checkout's root away.
+- `affected coverage` counts a file as stale after a checkout or pull of older code, using the reflog to find the commit the report was written at. Without a reflog entry from before the report, a file modified since is stale.
+- `affected coverage` no longer allocates a per-line table as long as the last line a report names for a file that is not on disk; `DA:3000000000` used to take gigabytes.
+- `affected coverage` reads indexed source maps (`sections`) instead of measuring the bundle they describe.
+- `affected coverage` shows percentages rounded down to one decimal, so 99.96% no longer reads "100.0%" next to "under the minimum 100%".
+- Coverage Action: annotation paths and command messages are escaped; line links encode `#` and `?` in file names; only a comment the token's own identity wrote is updated, and a `key` can no longer break the marker; links use the commit the diff was taken at (the merge commit on a pull request); a failed test command shows next to an unmet minimum, and the step exits with the command's code; a comment too long for GitHub lists fewer files with a count of the rest instead of being cut mid-table.
 
 ## [0.5.0] - 2026-12-03
 
