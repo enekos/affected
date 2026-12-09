@@ -406,6 +406,42 @@ fn holds_changed_lines_against_what_ran() {
 }
 
 #[test]
+fn a_checkout_of_an_older_commit_after_the_run_makes_the_counts_stale() {
+    let project = Project::new();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    let git_at = |at: u64, args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(project.path())
+            .args(args)
+            .env("GIT_COMMITTER_DATE", format!("@{at} +0000"))
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    project.git(&["add", "-A"]);
+    git_at(now - 7200, &["commit", "-qm", "old"]);
+    project.write("src/math.js", &MATH.replace("return a + b;", "return b + a;"));
+    project.git(&["add", "-A"]);
+    git_at(now - 7100, &["commit", "-qm", "new"]);
+    project.write("cov.info", "SF:src/math.js\nDA:1,1\nDA:2,1\nend_of_record\n");
+    let report = fs::File::options().write(true).open(project.path().join("cov.info")).unwrap();
+    report.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    let options = Options { inputs: vec![PathBuf::from("cov.info")], ..project.options() };
+    assert_eq!(file(&project.measure(&options), "src/math.js").stale, None);
+
+    // The file is as `HEAD` has it and no commit came after the run, but it is not what ran.
+    git_at(now, &["checkout", "-q", "HEAD~1"]);
+    project.touch("src/math.js");
+    assert!(file(&project.measure(&options), "src/math.js").stale.is_some());
+
+    // Back where the run was, the counts stand again.
+    git_at(now, &["checkout", "-q", "main"]);
+    project.touch("src/math.js");
+    assert_eq!(file(&project.measure(&options), "src/math.js").stale, None);
+}
+
+#[test]
 fn refuses_to_place_counts_on_a_file_edited_after_the_run() {
     let project = Project::new();
     project.commit();

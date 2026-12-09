@@ -55,14 +55,15 @@ impl Git {
     }
 
     /// Which of `files`, each with the time its coverage was recorded, git knows to have changed
-    /// since: they differ from `HEAD`, or a commit made after the recording touched them.
-    /// A file's own modification time is not enough: a checkout rewrites files it does not change.
+    /// since: they differ from `HEAD`, are untracked, or differ between `HEAD` as it is and as it
+    /// was when they were recorded, which the reflog tells. That last one catches a commit, a
+    /// checkout of an older commit and a pull alike. A file's own modification time is not enough:
+    /// a checkout rewrites files it does not change. Without a reflog entry from before the
+    /// recording nothing vouches for a file, and it counts as changed.
     pub(crate) fn edited(&self, files: &[(&str, SystemTime)]) -> Vec<String> {
-        let Some(earliest) = files.iter().map(|file| file.1).min() else { return Vec::new() };
-        let recorded: FxHashMap<&str, SystemTime> = files.iter().copied().collect();
         let mut edited: Vec<String> = Vec::new();
         // Chunked: a command line only holds so many paths.
-        for chunk in files.chunks(200) {
+        for chunk in files.chunks(CHUNK) {
             let paths = chunk.iter().map(|file| file.0);
             let dirty: Vec<&str> =
                 ["diff", "--name-only", "-z", "HEAD", "--"].into_iter().chain(paths.clone()).collect();
@@ -75,16 +76,29 @@ impl Git {
                 _ => edited.extend(chunk.iter().map(|file| file.0.to_owned())),
             }
         }
-        // Commit times are whole seconds: one made in the second of the recording counts as before it.
-        let seconds = |time: SystemTime| time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
-        let since = format!("--since=@{}", seconds(earliest));
-        let log = ["-c", "core.quotePath=false", "log", &since, "--format=%x01%ct", "--name-only"];
-        let mut committed = 0;
-        for line in run(&self.root, &log).unwrap_or_default().lines() {
-            if let Some(time) = line.strip_prefix('\u{1}') {
-                committed = time.parse().unwrap_or(0);
-            } else if recorded.get(line).is_some_and(|recorded| committed > seconds(*recorded)) {
-                edited.push(line.to_owned());
+        let moves = self.head_moves();
+        let mut by_head: FxHashMap<Option<&str>, Vec<&str>> = FxHashMap::default();
+        for (file, recorded) in files {
+            // Reflog times are whole seconds: a move in the second of the recording counts as before it.
+            let recorded = seconds(*recorded);
+            let then = moves.iter().find(|(at, _)| *at <= recorded).map(|(_, head)| head.as_str());
+            by_head.entry(then).or_default().push(file);
+        }
+        for (then, files) in by_head {
+            let Some(then) = then else {
+                edited.extend(files.iter().map(|file| (*file).to_owned()));
+                continue;
+            };
+            for chunk in files.chunks(CHUNK) {
+                let moved: Vec<&str> = ["diff", "--name-only", "-z", then, "HEAD", "--"]
+                    .into_iter()
+                    .chain(chunk.iter().copied())
+                    .collect();
+                match run(&self.root, &moved) {
+                    Ok(moved) => edited.extend(moved.split('\0').map(str::to_owned)),
+                    // The commit is gone: nothing vouches for the files.
+                    Err(_) => edited.extend(chunk.iter().map(|file| (*file).to_owned())),
+                }
             }
         }
         edited.retain(|file| !file.is_empty());
@@ -92,6 +106,26 @@ impl Git {
         edited.dedup();
         edited
     }
+
+    /// Where `HEAD` pointed after each move the reflog keeps, newest first, with the move's time.
+    fn head_moves(&self) -> Vec<(u64, String)> {
+        let log = run(&self.root, &["reflog", "show", "--date=unix", "--format=%H %gd", "HEAD", "--"]);
+        log.unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let (head, selector) = line.split_once(' ')?;
+                let at = selector.strip_suffix('}')?.rsplit_once('{')?.1.parse().ok()?;
+                Some((at, head.to_owned()))
+            })
+            .collect()
+    }
+}
+
+/// Paths per command: a command line only holds so many.
+const CHUNK: usize = 200;
+
+fn seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
 fn run(cwd: &Path, arguments: &[&str]) -> Result<String, Error> {
