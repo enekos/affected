@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { parseArgs } from 'node:util'
-import { affected, compareShadow, detectBase, expandGlobs, isGlob, shadowPlan, type Affected, type EntryInput, type EntryPaths, type TraceEdge } from './index.ts'
+import { affected, compareShadow, detectBase, expandGlobs, formatExplanation, isGlob, shadowPlan, type Affected, type EntryInput, type EntryPaths, type TraceEdge } from './index.ts'
 import { coverageCli } from './coverage.ts'
 import { loadConfig, type AffectedConfig, type Runner } from './config.ts'
 import { detectRunner, discoverTests, testEntries } from './tests.ts'
@@ -53,7 +53,11 @@ Diff:
   --observed <file>           With Playwright tests: narrow app changes to the specs that loaded them
 
 Output:
-  --graph mermaid             Print a fenced PR impact diagram (also included with --github-summary)
+  --graph <format>            mermaid: a fenced PR impact diagram (also included with --github-summary);
+                              dot or json: every entry's whole import graph, for Graphviz or other tools
+  --explain <name>            Every import chain from entry <name> to the changed files, shortest
+                              first, on both sides of the diff (text, or JSON with --json)
+  --explain-limit <n>         Chains per changed file and side (default: 20)
   --format, -f <format>       ${FORMATS.join(', ')}.
                               The runner formats print arguments that run exactly the hit test files
   -z, --null                  With a list format: end each item with NUL instead of a newline
@@ -223,6 +227,8 @@ async function main(argv: string[]) {
       input: { type: 'string', short: 'i', multiple: true },
       format: { type: 'string', short: 'f' },
       graph: { type: 'string' },
+      explain: { type: 'string' },
+      'explain-limit': { type: 'string' },
       json: { type: 'boolean' },
       names: { type: 'boolean' },
       'github-output': { type: 'boolean' },
@@ -246,8 +252,12 @@ async function main(argv: string[]) {
   if (positionals.length) fail(`unexpected argument "${positionals[0]}"`)
   if (command && !command.length) fail('missing command after --')
 
-  if (values.graph !== undefined && values.graph !== 'mermaid') fail('expected --graph mermaid')
-  if (values.graph && (values.format || values.json || values.names || command || values['compare-shadow'])) fail('--graph cannot be combined with other output formats or a command')
+  const graph = values.graph
+  if (graph !== undefined && graph !== 'mermaid' && graph !== 'dot' && graph !== 'json') fail('expected --graph mermaid, dot or json')
+  if (graph && (values.format || values.json || values.names || command || values['compare-shadow'] || values.explain !== undefined)) fail('--graph cannot be combined with other output formats, --explain or a command')
+  const explainLimit = values['explain-limit'] === undefined ? undefined : Number(values['explain-limit'])
+  if (explainLimit !== undefined && !(Number.isSafeInteger(explainLimit) && explainLimit > 0)) fail(`expected --explain-limit <positive number>, got "${values['explain-limit']}"`)
+  if (explainLimit !== undefined && values.explain === undefined) fail('--explain-limit needs --explain <name>')
 
   if (values['compare-shadow'] || values.results) {
     if (!values['compare-shadow'] || !values.results) fail('--compare-shadow and --results must be used together')
@@ -264,6 +274,7 @@ async function main(argv: string[]) {
   const format = (values.format ?? (values.json ? 'json' : values.names ? 'names' : 'text')) as Format
   if (!FORMATS.includes(format)) fail(`unknown --format "${values.format}"`)
   const list = (LIST_FORMATS as readonly string[]).includes(format)
+  if (values.explain !== undefined && (command || list || values.order || values['shadow-out'])) fail('--explain prints text or JSON and cannot be combined with a command')
   if (values.null && (!list || values.graph)) fail(`-z needs a list format: ${LIST_FORMATS.join(', ')}`)
   if (values['github-output']) githubFile('GITHUB_OUTPUT')
   if (values['github-summary']) githubFile('GITHUB_STEP_SUMMARY')
@@ -308,6 +319,7 @@ async function main(argv: string[]) {
     entries = { ...config.entries, ...(values.entry && cliEntries(values.entry)) }
   }
   if (!Object.keys(entries).length) fail('pass at least one --entry, or add entries to affected.config')
+  if (values.explain !== undefined && !(values.explain in entries)) fail(`--explain names unknown entry "${values.explain}"`)
 
   if (values.observed && !suite?.e2e) fail('--observed needs Playwright end-to-end discovery: affected tests --runner playwright')
   if (suite) {
@@ -358,7 +370,9 @@ async function main(argv: string[]) {
       ...(config.repos && { repos: config.repos }),
       uncommitted: !values.committed,
       types,
-      ...(values.graph && { graph: 'mermaid' }),
+      ...(graph && { graph }),
+      ...(values.explain !== undefined && { explain: [values.explain] }),
+      ...(explainLimit !== undefined && { explainLimit }),
       ...(strict && { strict: true }),
       ...(values.trace && { trace: traceEdges(values.trace) }),
     }))
@@ -427,7 +441,10 @@ async function main(argv: string[]) {
   if (values.null) {
     process.stdout.write(renderList(result, entries, format as ListFormat, roots).map(item => item + '\0').join(''))
   } else {
-    const text = result.mermaid ?? render(result, entries, format, tests, roots)
+    const explanation = values.explain === undefined ? undefined : result.explain(values.explain)
+    const text = explanation ? (format === 'json' ? JSON.stringify(explanation, null, 2) : formatExplanation(explanation))
+      : graph === 'json' ? JSON.stringify(result.graph, null, 2)
+      : result.mermaid ?? result.dot ?? render(result, entries, format, tests, roots)
     if (text) console.log(text)
   }
   if (values['exit-code']) process.exitCode = result.any ? 0 : 1

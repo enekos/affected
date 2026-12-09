@@ -48,11 +48,54 @@ for cmd.exe.
 | `--github-output` | Append `affected` (JSON array of hit names), `any`, `files` (as `{files}`), `matrix` (`{"entry": [...]}`), `count` and `total` to `$GITHUB_OUTPUT`. An unset `$GITHUB_OUTPUT` fails before anything is printed. |
 | `--github-summary` | Append a Markdown table of hits and their chains to `$GITHUB_STEP_SUMMARY`. |
 | `--exit-code` | Exit `0` when an entry is hit, `1` when none is. |
+| `--graph mermaid\|dot\|json` | `mermaid`: a fenced PR impact diagram (also appended with `--github-summary`). `dot`: every entry's whole import graph for Graphviz, changed files filled red, base-only edges dashed, head-only edges bold. `json`: the same graph as nodes and edges ([schema](#graph-json)). Not with another format, `--explain` or a command. |
+| `--explain <name>` | Every import chain from entry `<name>` to the changed files it reaches, shortest first, on both sides of the diff. Text, or JSON with `--json` ([schema](#explain-json)). Not with a list format or a command. |
+| `--explain-limit <n>` | With `--explain`: at most `<n>` chains per changed file and side (default 20). |
 | `--order` | With a command: run the hit entries first, then the rest in a second run of the same command, and exit with the first failure. Nothing is skipped. With `--format paths\|names`: hit entries first, closest chain first, then the rest (NUL-terminated with `-z`). |
 | `-h, --help` | Help. |
 | `-V, --version` | Version. |
 
 Errors always exit `2`.
+
+## Explain JSON
+
+`--explain <name> --json` prints one object; both CLIs print it byte for byte the same:
+
+```json
+{
+  "entry": "app",
+  "chains": [
+    { "side": "head", "files": ["src/main.ts", "src/a.ts", "src/util.ts"] },
+    { "side": "base", "files": ["src/main.ts", "src/old.ts", "src/util.ts"] }
+  ],
+  "truncated": false
+}
+```
+
+- `files` runs from an entry root to a changed file; `chains` is sorted shortest first.
+- `side` is `head` (the working tree) or `base` (the fork point). A chain on both sides is listed once,
+  as `head`, so a `base` chain goes through an import the change removed.
+- Simple paths grow combinatorially, so each changed file gets at most `--explain-limit` chains per side.
+  `truncated` is `true` when some changed file has more, or the search hit its work bound.
+- Changes that hit through `--input`, `--global` or a lockfile have no import chain; the entry's
+  `reason` in `--json` says which. Chains follow file edges (imports, links, traces); the runtime
+  re-export filtering of `--no-types` may leave an entry unaffected that still has chains.
+
+## Graph JSON
+
+`--graph json` prints the graph of every entry, merged by path:
+
+```json
+{
+  "entries": [{ "name": "app", "roots": ["src/main.ts"] }],
+  "nodes": [{ "path": "src/main.ts", "kind": "entry", "changed": false }],
+  "edges": [{ "from": "src/main.ts", "to": "src/a.ts", "kind": "import", "side": "both" }]
+}
+```
+
+Node `kind` is `entry` (a root), `file`, or `dependency` (a package a `package.json` declares, as
+`<dir>/package.json#<name>`). Edge `kind` is `import`, `link` or `trace`; `side` is `head`, `base` or
+`both`. Nodes are sorted by path, edges by `from`, `to`, `kind`.
 
 ## `affected coverage`
 

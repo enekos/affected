@@ -291,3 +291,30 @@ test('Playwright shadow comparison reads nested suites, flaky retries and global
   assert.throws(() => compareShadow(plan, { testResults: [] }), /needs Playwright JSON/)
   assert.throws(() => compareShadow({ ...plan, runner: undefined }, results), /Vitest or Jest/)
 })
+
+test('explain lists every chain when asked, and the graph exports', t => {
+  const { root, write } = repo(t, {
+    'web/main.ts': "import './a'\nimport './b'",
+    'web/a.ts': "import './shared'",
+    'web/b.ts': "import './shared'",
+    'web/shared.ts': 'export const s = 1',
+    'other.ts': 'export {}',
+  })
+  write({ 'web/shared.ts': 'export const s = 2' })
+  const options = { cwd: root, entries: { web: 'web/main.ts', other: 'other.ts' }, base: 'main' }
+  const plain = affected(options)
+  assert.throws(() => plain.explain('web'), /was not explained/)
+  const result = affected({ ...options, explain: ['web'], explainLimit: 5 })
+  assert.deepEqual(result.explain('web'), {
+    entry: 'web',
+    chains: [{ side: 'head', files: ['web/main.ts', 'web/a.ts', 'web/shared.ts'] }, { side: 'head', files: ['web/main.ts', 'web/b.ts', 'web/shared.ts'] }],
+    truncated: false,
+  })
+  assert.throws(() => result.explain('other'), /was not explained/)
+  assert.equal(affected({ ...options, explain: true, explainLimit: 1 }).explain('web').truncated, true)
+  const dot = affected({ ...options, graph: 'dot' }).dot
+  assert.match(dot ?? '', /^digraph affected \{/)
+  const graph = affected({ ...options, graph: 'json' }).graph
+  assert.deepEqual(graph?.entries.map(entry => entry.name), ['web', 'other'])
+  assert.equal(graph?.edges.length, 4)
+})

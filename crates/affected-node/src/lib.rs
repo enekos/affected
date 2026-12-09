@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use affected_core::{Entry, Link, Options, Repo, Report, TraceEdge};
+use affected_core::{Entry, Explanation, GraphExport, KeepGraphs, Link, Options, Repo, Report, TraceEdge};
 use napi::bindgen_prelude::{AsyncTask, Env, Error, Result, Status, Task};
 use napi_derive::napi;
 
@@ -61,6 +61,12 @@ pub struct NativeOptions {
     pub globals: Option<Vec<String>>,
     pub strict: Option<bool>,
     pub mermaid: Option<bool>,
+    /// `dot` or `json`: every entry's whole graph, in `dot` or `graph`.
+    pub graph: Option<String>,
+    /// Entries to explain with every chain, in their `explanation`.
+    pub explain: Option<Vec<String>>,
+    /// Chains per changed file and side; 20 by default.
+    pub explain_limit: Option<u32>,
     pub trace: Option<Vec<NativeTraceEdge>>,
     pub links: Option<Vec<NativeLink>>,
     pub repos: Option<Vec<NativeRepo>>,
@@ -78,12 +84,141 @@ pub struct NativeEntryReport {
     pub reason: Option<String>,
     pub revision: Option<String>,
     pub trace_steps: Vec<String>,
+    pub explanation: Option<NativeExplanation>,
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeChain {
+    pub side: String,
+    pub files: Vec<String>,
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeExplanation {
+    pub entry: String,
+    pub chains: Vec<NativeChain>,
+    pub truncated: bool,
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeGraphEntry {
+    pub name: String,
+    pub roots: Vec<String>,
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeGraphNode {
+    pub path: String,
+    pub kind: String,
+    pub changed: bool,
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeGraphEdge {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub side: String,
+}
+
+#[napi(object)]
+#[derive(Debug)]
+pub struct NativeGraph {
+    pub entries: Vec<NativeGraphEntry>,
+    pub nodes: Vec<NativeGraphNode>,
+    pub edges: Vec<NativeGraphEdge>,
+}
+
+impl From<GraphExport> for NativeGraph {
+    fn from(graph: GraphExport) -> Self {
+        Self {
+            entries: graph.entries.into_iter().map(|e| NativeGraphEntry { name: e.name, roots: e.roots }).collect(),
+            nodes: graph
+                .nodes
+                .into_iter()
+                .map(|n| NativeGraphNode { path: n.path, kind: n.kind.into(), changed: n.changed })
+                .collect(),
+            edges: graph
+                .edges
+                .into_iter()
+                .map(|e| NativeGraphEdge { from: e.from, to: e.to, kind: e.kind.into(), side: e.side.into() })
+                .collect(),
+        }
+    }
+}
+
+impl From<Explanation> for NativeExplanation {
+    fn from(explanation: Explanation) -> Self {
+        Self {
+            entry: explanation.entry,
+            chains: explanation
+                .chains
+                .into_iter()
+                .map(|chain| NativeChain { side: chain.side.as_str().into(), files: chain.files })
+                .collect(),
+            truncated: explanation.truncated,
+        }
+    }
+}
+
+/// What to render from a report besides its entries.
+#[derive(Debug, Clone, Default)]
+pub struct Render {
+    mermaid: bool,
+    graph: Option<Graph>,
+    explain: Vec<String>,
+    explain_limit: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Graph {
+    Dot,
+    Json,
+}
+
+impl Render {
+    fn of(native: &NativeOptions) -> Result<Self> {
+        let graph = match native.graph.as_deref() {
+            None => None,
+            Some("dot") => Some(Graph::Dot),
+            Some("json") => Some(Graph::Json),
+            Some(other) => return Err(Error::new(Status::InvalidArg, format!("unknown graph format \"{other}\""))),
+        };
+        let explain_limit = match native.explain_limit {
+            None => affected_core::DEFAULT_EXPLAIN_LIMIT,
+            Some(0) => return Err(Error::new(Status::InvalidArg, "explainLimit must be positive")),
+            Some(limit) => usize::try_from(limit).unwrap_or(usize::MAX),
+        };
+        Ok(Self {
+            mermaid: native.mermaid.unwrap_or(false),
+            graph,
+            explain: native.explain.clone().unwrap_or_default(),
+            explain_limit,
+        })
+    }
+
+    fn graphs(&self) -> KeepGraphs {
+        if self.graph.is_some() {
+            KeepGraphs::All
+        } else if self.explain.is_empty() {
+            KeepGraphs::None
+        } else {
+            KeepGraphs::Entries(self.explain.clone())
+        }
+    }
 }
 
 #[napi(object)]
 #[derive(Debug)]
 pub struct NativeReport {
     pub mermaid: Option<String>,
+    pub dot: Option<String>,
+    pub graph: Option<NativeGraph>,
     pub changed: Vec<String>,
     pub entries: Vec<NativeEntryReport>,
 }
@@ -133,14 +268,29 @@ impl TryFrom<NativeOptions> for Options {
 }
 
 impl NativeReport {
-    fn from_report(report: Report, mermaid: bool) -> Self {
+    fn from_report(report: Report, render: &Render) -> Self {
+        let mut explanations: Vec<Option<NativeExplanation>> = report
+            .entries
+            .iter()
+            .map(|entry| {
+                render
+                    .explain
+                    .contains(&entry.name)
+                    .then(|| report.explain(&entry.name, render.explain_limit).map(Into::into))
+                    .flatten()
+            })
+            .collect();
         Self {
-            mermaid: mermaid.then(|| report.mermaid()),
+            mermaid: render.mermaid.then(|| report.mermaid()),
+            dot: (render.graph == Some(Graph::Dot)).then(|| report.dot()),
+            graph: (render.graph == Some(Graph::Json)).then(|| report.graph().into()),
             changed: report.changed,
             entries: report
                 .entries
                 .into_iter()
-                .map(|entry| NativeEntryReport {
+                .zip(explanations.iter_mut())
+                .map(|(entry, explanation)| NativeEntryReport {
+                    explanation: explanation.take(),
                     name: entry.name,
                     files: entry.files,
                     hits: entry.hits,
@@ -164,10 +314,16 @@ fn run(options: &Options) -> Result<Report> {
     affected_core::analyze(options).map_err(|error| Error::new(Status::GenericFailure, error.to_string()))
 }
 
+fn prepare(native: NativeOptions) -> Result<(Options, Render)> {
+    let render = Render::of(&native)?;
+    let options = Options::try_from(native)?.graphs(render.graphs());
+    Ok((options, render))
+}
+
 #[napi]
 pub fn analyze(options: NativeOptions) -> Result<NativeReport> {
-    let mermaid = options.mermaid.unwrap_or(false);
-    run(&options.try_into()?).map(|report| NativeReport::from_report(report, mermaid))
+    let (options, render) = prepare(options)?;
+    run(&options).map(|report| NativeReport::from_report(report, &render))
 }
 
 /// Files matching any `include` glob and no `exclude` glob, relative to `cwd`, sorted.
@@ -185,7 +341,7 @@ pub fn stack_parent(cwd: String) -> Option<String> {
 }
 
 #[derive(Debug)]
-pub struct Analysis(Options, bool);
+pub struct Analysis(Options, Render);
 
 impl Task for Analysis {
     type Output = Report;
@@ -196,14 +352,14 @@ impl Task for Analysis {
     }
 
     fn resolve(&mut self, _env: Env, output: Report) -> Result<NativeReport> {
-        Ok(NativeReport::from_report(output, self.1))
+        Ok(NativeReport::from_report(output, &self.1))
     }
 }
 
 #[napi(ts_return_type = "Promise<NativeReport>")]
 pub fn analyze_async(options: NativeOptions) -> Result<AsyncTask<Analysis>> {
-    let mermaid = options.mermaid.unwrap_or(false);
-    Ok(AsyncTask::new(Analysis(options.try_into()?, mermaid)))
+    let (options, render) = prepare(options)?;
+    Ok(AsyncTask::new(Analysis(options, render)))
 }
 
 #[napi(object)]

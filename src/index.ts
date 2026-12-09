@@ -80,8 +80,15 @@ export interface AffectedOptions<Name extends string = string> {
   types?: boolean
   /** Select uncertain entries on a nonempty diff. */
   strict?: boolean
-  /** Include the fenced PR impact diagram in the result. */
-  graph?: 'mermaid'
+  /**
+   * `'mermaid'`: include the fenced PR impact diagram as `mermaid`. `'dot'` or `'json'`: include
+   * every entry's whole import graph as `dot` (Graphviz) or `graph` (nodes and edges).
+   */
+  graph?: 'mermaid' | 'dot' | 'json'
+  /** Keep the whole graph of these entries (or all with `true`) so {@link Affected.explain} lists every chain. */
+  explain?: boolean | readonly NoInfer<Name>[]
+  /** With `explain`: chains per changed file and side, shortest first. Defaults to 20. */
+  explainLimit?: number
   trace?: readonly TraceEdge[]
   /** Globs (relative to `cwd`) whose changes hit every entry, such as a shared config. */
   globals?: readonly string[]
@@ -106,9 +113,34 @@ export interface Entry<Name extends string = string> {
   readonly chain: readonly string[]
   /** Every file the entry reaches on either side of the diff. */
   readonly files: readonly string[]
+  /** Every chain to the changed files, when the `explain` option names this entry. */
+  readonly explanation?: Explanation<Name>
 }
 
-type StoredEntry = Pick<Native.NativeEntryReport, 'name' | 'hits' | 'files' | 'chain'> & Partial<Native.NativeEntryReport>
+/** One import chain, entry root first, changed file last. A `base` chain only exists at the fork point: a removed import. */
+export interface Chain {
+  readonly side: 'head' | 'base'
+  readonly files: readonly string[]
+}
+
+/** Every chain from an entry to the changed files it reaches through imports, links and traces. */
+export interface Explanation<Name extends string = string> {
+  readonly entry: Name
+  /** Shortest first. A chain on both sides is listed once, as `head`. */
+  readonly chains: readonly Chain[]
+  /** Whether some changed file has more chains than `explainLimit` allowed. */
+  readonly truncated: boolean
+}
+
+/** Every kept entry graph merged by path: what `graph: 'json'` returns. */
+export interface Graph {
+  readonly entries: readonly { readonly name: string; readonly roots: readonly string[] }[]
+  readonly nodes: readonly { readonly path: string; readonly kind: 'entry' | 'file' | 'dependency'; readonly changed: boolean }[]
+  readonly edges: readonly { readonly from: string; readonly to: string; readonly kind: 'import' | 'link' | 'trace'; readonly side: 'head' | 'base' | 'both' }[]
+}
+
+type StoredEntry = Pick<Native.NativeEntryReport, 'name' | 'hits' | 'files' | 'chain'> &
+  Partial<Omit<Native.NativeEntryReport, 'explanation'>> & { explanation?: Native.NativeExplanation | Explanation | null }
 
 export class Affected<Name extends string = string> {
   /** The changed files considered, relative to `cwd`. */
@@ -117,9 +149,16 @@ export class Affected<Name extends string = string> {
   readonly #byName: ReadonlyMap<Name, Entry<Name>>
 
   readonly mermaid?: string
+  /** The Graphviz graph, with `graph: 'dot'`. */
+  readonly dot?: string
+  /** Nodes and edges, with `graph: 'json'`. */
+  readonly graph?: Graph
 
-  constructor(report: { changed: string[]; entries: StoredEntry[]; mermaid?: string }) {
-    if (report.mermaid !== undefined) this.mermaid = report.mermaid
+  constructor(report: { changed: string[]; entries: StoredEntry[]; mermaid?: string | null; dot?: string | null; graph?: Native.NativeGraph | Graph | null }) {
+    if (report.mermaid != null) this.mermaid = report.mermaid
+    if (report.dot != null) this.dot = report.dot
+    if (report.graph != null) this.graph = report.graph as Graph
+
     this.changed = report.changed
     this.entries = report.entries.map(entry => ({
       name: entry.name as Name,
@@ -132,6 +171,7 @@ export class Affected<Name extends string = string> {
       hits: entry.hits,
       chain: entry.chain,
       files: entry.files,
+      ...(entry.explanation && { explanation: toExplanation<Name>(entry.explanation) }),
     }))
     this.#byName = new Map(this.entries.map(entry => [entry.name, entry]))
   }
@@ -159,6 +199,16 @@ export class Affected<Name extends string = string> {
     return chain.length ? chain : undefined
   }
 
+  /**
+   * Every import chain from `name` to the changed files, on both sides of the diff. Needs the
+   * `explain` option; configured inputs, globals and lockfiles hit without a chain.
+   */
+  explain(name: Name): Explanation<Name> {
+    const { explanation } = this.entry(name)
+    if (!explanation) throw new Error(`Entry "${name}" was not explained; pass explain: true or explain: ['${name}']`)
+    return explanation
+  }
+
   entry(name: Name): Entry<Name> {
     const entry = this.#byName.get(name)
     if (!entry) throw new Error(`Unknown entry "${name}"`)
@@ -183,6 +233,25 @@ function describe(entry: Entry): string {
   return `${entry.name}  ← ${changed}${others}${via.length ? `  via ${via.join(' → ')}` : ''}`
 }
 
+function toExplanation<Name extends string>(native: Native.NativeExplanation | Explanation): Explanation<Name> {
+  return {
+    entry: native.entry as Name,
+    chains: native.chains.map(chain => ({ side: chain.side as Chain['side'], files: [...chain.files] })),
+    truncated: native.truncated,
+  }
+}
+
+/** Text for an explanation, as `affected --explain` prints it. */
+export function formatExplanation(explanation: Explanation): string {
+  const count = explanation.chains.length
+  const lines = [`${explanation.entry}  ${count} chain${count === 1 ? '' : 's'}`]
+  for (const chain of explanation.chains) {
+    lines.push(`  ${chain.side}  ${chain.files.join(' → ')}${chain.side === 'base' ? '  (removed import)' : ''}`)
+  }
+  if (explanation.truncated) lines.push('  … more chains exist; raise --explain-limit')
+  return lines.join('\n')
+}
+
 function toPaths(paths: EntryPaths): string[] {
   return typeof paths === 'string' ? [paths] : [...paths]
 }
@@ -193,7 +262,8 @@ function toNativeEntry([name, input]: [string, EntryInput]): Native.NativeEntry 
   return { name, paths: toPaths(from), ...(inputs !== undefined && { inputs: [...inputs] }) }
 }
 
-function toNative({ cwd, entries, base, changed, uncommitted, types, globals, strict, trace, graph, links, repos }: AffectedOptions): Native.NativeOptions {
+function toNative({ cwd, entries, base, changed, uncommitted, types, globals, strict, trace, graph, explain, explainLimit, links, repos }: AffectedOptions): Native.NativeOptions {
+  const explained = explain === true ? Object.keys(entries) : explain ? [...explain] : []
   return {
     cwd: cwd ?? process.cwd(),
     entries: Object.entries<EntryInput>(entries).map(toNativeEntry),
@@ -202,7 +272,10 @@ function toNative({ cwd, entries, base, changed, uncommitted, types, globals, st
     ...(uncommitted !== undefined && { uncommitted }),
     ...(types !== undefined && { types }),
     ...(strict !== undefined && { strict }),
-    ...(graph && { mermaid: true }),
+    ...(graph === 'mermaid' && { mermaid: true }),
+    ...((graph === 'dot' || graph === 'json') && { graph }),
+    ...(explained.length && { explain: explained }),
+    ...(explainLimit !== undefined && { explainLimit }),
     ...(trace && { trace: [...trace] }),
     ...(globals !== undefined && { globals: [...globals] }),
     ...(links && { links: links.map(toNativeLink) }),

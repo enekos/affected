@@ -62,6 +62,16 @@ pub(crate) struct Graph {
     pub(crate) traced: FxHashSet<PathBuf>,
     /// Likewise for each link.
     pub(crate) linked: FxHashSet<PathBuf>,
+    /// Every edge, not only the breadth-first tree, when the caller keeps the graph.
+    pub(crate) edges: Option<Vec<(usize, usize, EdgeKind)>>,
+}
+
+/// Why one node depends on another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum EdgeKind {
+    Import,
+    Link,
+    Trace,
 }
 
 impl Graph {
@@ -74,6 +84,19 @@ impl Graph {
         self.files.push(path);
         self.parents.push(parent);
         Some(id)
+    }
+
+    /// Inserts `path` below `parent`, recording the edge even when `path` is already known.
+    fn link(&mut self, path: PathBuf, parent: usize, kind: EdgeKind) -> Option<usize> {
+        if let Some(edges) = &mut self.edges {
+            edges.push((parent, self.index.get(&path).copied().unwrap_or(self.files.len()), kind));
+        }
+        self.insert(path, Some(parent))
+    }
+
+    /// The nodes an entry starts from.
+    pub(crate) fn roots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.parents.iter().enumerate().filter(|(_, parent)| parent.is_none()).map(|(id, _)| id)
     }
 
     /// The import chain from an entry root to `path`, root first.
@@ -319,8 +342,8 @@ impl<'c, S: Source> Walker<'c, S> {
 
     /// The graph of one entry. Roots missing from this revision are skipped: the caller
     /// has checked that each exists on at least one side of the diff.
-    pub(crate) fn build(&self, entry: &Entry, changes: &Changes) -> Result<Graph, Error> {
-        let mut graph = Graph::default();
+    pub(crate) fn build(&self, entry: &Entry, changes: &Changes, keep_edges: bool) -> Result<Graph, Error> {
+        let mut graph = Graph { edges: keep_edges.then(Vec::new), ..Graph::default() };
         let mut frontier: Vec<(usize, Arc<Context>)> = Vec::new();
         match entry {
             Entry::Tsconfig(path) => {
@@ -383,12 +406,12 @@ impl<'c, S: Source> Walker<'c, S> {
                             .or_default()
                             .push((parent, dependencies.bindings.get(dependency).cloned()));
                     }
-                    if let Some(id) = graph.insert(dependency.clone(), Some(parent)) {
+                    if let Some(id) = graph.link(dependency.clone(), parent, EdgeKind::Import) {
                         frontier.push((id, Arc::clone(&context)));
                     }
                 }
                 for dependency in &dependencies.linked {
-                    if let Some(id) = graph.insert(dependency.clone(), Some(parent)) {
+                    if let Some(id) = graph.link(dependency.clone(), parent, EdgeKind::Link) {
                         graph.linked.insert(dependency.clone());
                         frontier.push((id, Arc::clone(&context)));
                     }
@@ -397,7 +420,7 @@ impl<'c, S: Source> Walker<'c, S> {
                     if refine {
                         consumers.entry(dependency.clone()).or_default().push((parent, None));
                     }
-                    if let Some(id) = graph.insert(dependency.clone(), Some(parent)) {
+                    if let Some(id) = graph.link(dependency.clone(), parent, EdgeKind::Trace) {
                         graph.traced.insert(dependency);
                         frontier.push((id, Arc::clone(&context)));
                     }

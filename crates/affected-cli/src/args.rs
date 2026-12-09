@@ -29,7 +29,11 @@ Options:
   --trace <file>              Read traced edges [{from,to,revision?}] from JSON
   --config <file>             Read entries, links, repos and defaults from JSON (default: ./affected.config.json)
   --no-config                 Ignore affected.config.json
-  --graph mermaid             Print the impact diagram as fenced Markdown
+  --graph <format>            mermaid: the impact diagram as fenced Markdown; dot or json: every
+                              entry's whole import graph, for Graphviz or other tools
+  --explain <name>            Every import chain from entry <name> to the changed files, shortest
+                              first, on both sides of the diff (text, or JSON with --json)
+  --explain-limit <n>         Chains per changed file and side (default: 20)
   --format, -f <format>       text, json, names, paths, vitest, jest, playwright. The runner formats
                               print arguments that run exactly the hit test files
   --json, --names             Short for --format json, --format names
@@ -105,6 +109,17 @@ impl Format {
     }
 }
 
+/// What `--graph` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Graph {
+    /// The fenced PR impact diagram.
+    Mermaid,
+    /// Every kept entry graph for Graphviz.
+    Dot,
+    /// Every kept entry graph as nodes and edges.
+    Json,
+}
+
 /// One `--entry` flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntrySpec {
@@ -142,7 +157,11 @@ pub struct Args {
     pub format: Option<Format>,
     /// `-z`: NUL-terminated list items.
     pub null: bool,
-    pub mermaid: bool,
+    pub graph: Option<Graph>,
+    /// `--explain <name>`.
+    pub explain: Option<String>,
+    /// `--explain-limit`; needs `--explain`.
+    pub explain_limit: Option<usize>,
     pub github_output: bool,
     pub github_summary: bool,
     pub exit_code: bool,
@@ -220,10 +239,19 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Error>
                 args.inputs.push(pair(parser.value().map_err(usage)?.string().map_err(usage)?, "--input")?);
             }
             Long("graph") => {
-                if parser.value().map_err(usage)? != "mermaid" {
-                    return Err(Error::Usage("expected --graph mermaid".into()));
-                }
-                args.mermaid = true;
+                args.graph = Some(match parser.value().map_err(usage)?.string().map_err(usage)?.as_str() {
+                    "mermaid" => Graph::Mermaid,
+                    "dot" => Graph::Dot,
+                    "json" => Graph::Json,
+                    _ => return Err(Error::Usage("expected --graph mermaid, dot or json".into())),
+                });
+            }
+            Long("explain") => args.explain = Some(parser.value().map_err(usage)?.string().map_err(usage)?),
+            Long("explain-limit") => {
+                let value = parser.value().map_err(usage)?.string().map_err(usage)?;
+                args.explain_limit = Some(value.parse().ok().filter(|limit| *limit > 0).ok_or_else(|| {
+                    Error::Usage(format!("expected --explain-limit <positive number>, got \"{value}\""))
+                })?);
             }
             Short('f') | Long("format") => {
                 let name = parser.value().map_err(usage)?.string().map_err(usage)?;
@@ -244,10 +272,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Error>
             _ => return Err(usage(arg.unexpected())),
         }
     }
-    if args.mermaid && (args.format.is_some() || args.command.is_some()) {
-        return Err(Error::Usage("--graph cannot be combined with other output formats or a command".into()));
+    if args.graph.is_some() && (args.format.is_some() || args.command.is_some() || args.explain.is_some()) {
+        return Err(Error::Usage(
+            "--graph cannot be combined with other output formats, --explain or a command".into(),
+        ));
     }
-    if args.null && (args.mermaid || !args.format().is_list()) {
+    if args.explain.is_some() && (args.command.is_some() || args.format().is_list()) {
+        return Err(Error::Usage("--explain prints text or JSON and cannot be combined with a command".into()));
+    }
+    if args.explain_limit.is_some() && args.explain.is_none() {
+        return Err(Error::Usage("--explain-limit needs --explain <name>".into()));
+    }
+    if args.null && (args.graph.is_some() || !args.format().is_list()) {
         return Err(Error::Usage("-z needs a list format: names, paths, vitest, jest, playwright".into()));
     }
     match &args.command {
@@ -268,7 +304,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, Error>
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, Changed, Command, EntrySpec, Format, parse};
+    use super::{Args, Changed, Command, EntrySpec, Format, Graph, parse};
     use crate::Error;
 
     fn run(args: &[&str]) -> Result<Args, Error> {
@@ -317,6 +353,12 @@ mod tests {
             &["--"],
             &["--names", "--", "echo"],
             &["--graph", "mermaid", "--", "echo"],
+            &["--graph", "svg"],
+            &["--graph", "dot", "--explain", "a"],
+            &["--explain", "a", "--names"],
+            &["--explain", "a", "--", "echo"],
+            &["--explain-limit", "3"],
+            &["--explain", "a", "--explain-limit", "0"],
         ] {
             assert!(matches!(run(args), Err(Error::Usage(_))), "{args:?}");
         }
@@ -334,6 +376,14 @@ mod tests {
         let command = args.command.unwrap();
         assert_eq!(command, ["vitest", "run", "--", "{files}"], "only the first -- splits");
         assert_eq!(run(&["-e", "a=x.ts"]).unwrap().command, None);
+    }
+
+    #[test]
+    fn graph_formats_and_explain() {
+        assert_eq!(run(&["--graph", "dot"]).unwrap().graph, Some(Graph::Dot));
+        assert_eq!(run(&["--graph=json"]).unwrap().graph, Some(Graph::Json));
+        let args = run(&["--explain", "web", "--explain-limit", "5", "--json"]).unwrap();
+        assert_eq!((args.explain.as_deref(), args.explain_limit), (Some("web"), Some(5)));
     }
 
     #[test]

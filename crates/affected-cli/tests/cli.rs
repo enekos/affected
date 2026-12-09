@@ -414,3 +414,46 @@ fn node_only_features_are_explained() {
         "--no-config drops its entries"
     );
 }
+
+#[test]
+fn explain_lists_every_chain_on_both_sides() {
+    let repo = Repo::new();
+    repo.write("app/index.ts", "import { a } from './c'\nexport const x = a\n");
+    repo.write("app/c.ts", "export { a } from './a'\n");
+    let text = stdout(&repo.run(&args(&["-b", "main", "-c", "lib/b.ts", "--explain", "app"])));
+    assert_eq!(
+        text,
+        "app  2 chains\n  base  app/index.ts → app/a.ts → lib/b.ts  (removed import)\n  \
+         head  app/index.ts → app/c.ts → app/a.ts → lib/b.ts\n"
+    );
+    let limited =
+        repo.run(&args(&["-b", "main", "-c", "lib/b.ts", "--explain", "app", "--explain-limit", "1", "--json"]));
+    assert_eq!(limited.status.code(), Some(0), "{}", stderr(&limited));
+    let json = stdout(&limited);
+    assert!(json.starts_with("{\n  \"entry\": \"app\",\n  \"chains\": [\n"), "{json}");
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["chains"].as_array().unwrap().len(), 2, "one per side");
+    assert_eq!(value["truncated"], false);
+
+    let unknown = repo.run(&args(&["-b", "main", "--explain", "nope"]));
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(stderr(&unknown).contains("--explain names unknown entry \"nope\""), "{}", stderr(&unknown));
+}
+
+#[test]
+fn graph_exports_dot_and_json() {
+    let repo = Repo::new();
+    let dot = stdout(&repo.run(&args(&["-b", "main", "--graph", "dot"])));
+    assert!(dot.starts_with("digraph affected {\n"), "{dot}");
+    assert!(dot.contains("[label=\"lib/b.ts\", style=filled"), "{dot}");
+    assert!(dot.ends_with("}\n"), "{dot}");
+
+    let json = stdout(&repo.run(&args(&["-b", "main", "--graph", "json"])));
+    assert!(json.starts_with("{\n  \"entries\": [\n"), "{json}");
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["nodes"][1], serde_json::json!({ "path": "app/index.ts", "kind": "entry", "changed": false }));
+    assert_eq!(
+        value["edges"][0],
+        serde_json::json!({ "from": "app/a.ts", "to": "lib/b.ts", "kind": "import", "side": "both" })
+    );
+}
