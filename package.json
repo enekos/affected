@@ -1,6 +1,6 @@
 {
   "name": "@enekos/affected",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Which TypeScript entry points does this diff reach? A Rust import graph over both sides of a git diff.",
   "keywords": [
     "typescript",

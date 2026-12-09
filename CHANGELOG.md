@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-09
+
 - `--explain <entry>` (both CLIs) lists every import chain from an entry to the changed files, not only the shortest: shortest first, on head and on the fork point (a base-only chain is a removed import), at most `--explain-limit` (20) per changed file and side, with `truncated` saying when more exist. `--json` prints `{ entry, chains: [{ side, files }], truncated }`. The API takes `explain: true | names` and `explainLimit`, and `r.explain(name)` returns the same object; the Rust core has `Options::graphs` and `Report::explain`.
 - `--graph dot` and `--graph json` export every entry's whole import graph: Graphviz with changed files highlighted and removed imports dashed, or `{ entries, nodes, edges }`. The API takes `graph: 'dot' | 'json'` and returns `r.dot` or `r.graph`; the Rust core has `Report::dot` and `Report::graph`.
 - `affected mcp`: a Model Context Protocol server on stdio (revision 2025-06-18, no new dependencies) for coding agents. Tools: `affected_tests` (the test files the changes reach, each with its chain, the uncertain ones with their reason, and a command for the project's runner), `why` (the chain from one test or entry to a changed file), `blast_radius` (what reaches a file, asked before editing it) and `entries`. It reads `affected.config.*`; `--cwd` picks the repository. Failures are tool errors and the server keeps running.
@@ -121,7 +123,8 @@ First release.
 - CLI `--json`, `--names`, `--github-output`, `--exit-code`, stdin changed lists.
 - Prebuilt binaries for macOS (arm64, x64), Linux (x64, arm64; glibc and musl) and Windows x64.
 
-[Unreleased]: https://github.com/enekos/affected/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/enekos/affected/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/enekos/affected/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/enekos/affected/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/enekos/affected/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/enekos/affected/compare/v0.2.0...v0.3.0
