@@ -27,6 +27,15 @@ use serde::Deserialize;
 /// The file `affected` reads from the working directory when `--config` is not given.
 pub const FILE_NAME: &str = "affected.config.json";
 
+/// Config files only the Node CLI reads, which can run code.
+const NODE_ONLY: [&str; 4] = ["affected.config.ts", "affected.config.mts", "affected.config.js", "affected.config.mjs"];
+
+/// The first config file in `cwd` that only the Node CLI reads, to say why it is ignored.
+#[must_use]
+pub fn node_only(cwd: &Path) -> Option<&'static str> {
+    NODE_ONLY.into_iter().find(|name| cwd.join(name).is_file())
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Config {
     /// In declaration order.
