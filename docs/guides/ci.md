@@ -38,6 +38,11 @@ jobs:
 | `summary` | `true` | Write a job summary with the chain behind each hit. |
 | `fetch` | `true` | Fetch the base branch into `origin/<branch>` when the checkout lacks it, and on a shallow checkout deepen until the fork point. |
 | `version` | the Action's | `@enekos/affected` version to run. |
+| `mode` | `select` | `select` runs `run` on the selection; `shadow` runs it on everything and compares; `order` runs the selection first, then the rest. See [Prove it before skipping](#prove-it-before-skipping). |
+| `results` | | The JSON report `run` writes, for comparing a full run with the selection. |
+| `full-on` | | Events or branches that run everything, such as `push, merge_group` or `main, release/*`. |
+| `ledger`, `ledger-branch`, `ledger-window` | | Keep one JSON line per run and show trailing recall and minutes saved. |
+| `comment`, `key`, `token`, `pull-request` | `false` | Keep a blast-radius comment on the pull request. |
 
 `run` and `args` split into words the way a shell does, without running one: `'…'` and `"…"` quote,
 `\` outside quotes escapes the next character, and spaces and newlines separate words, so a folded or multi-line value
@@ -45,7 +50,8 @@ is one command. Nothing is expanded: `$VAR`, globs and `$(…)` reach the CLI as
 workflow expressions for values from the workflow. An unbalanced quote fails the step.
 
 Outputs: `affected` (JSON array of hit entries), `any`, `files` (JSON array of hit test files),
-`matrix` (`{"entry": [...]}`), `count` and `total`. The Action needs Node on the runner and the
+`matrix` (`{"entry": [...]}`), `count` and `total`; with the inputs below also `full`, `missed`,
+`saved-minutes`, `recall` and `comment-url`. The Action needs Node on the runner and the
 project's dependencies installed, because it asks the project's own test runner for its test files.
 
 To only decide whether a job runs, leave `run` empty and use the outputs:
@@ -59,6 +65,141 @@ To only decide whether a job runs, leave `run` empty and use the outputs:
       - run: pnpm eval:prompts
         if: contains(fromJSON(steps.affected.outputs.affected), 'prompts')
 ```
+
+## Prove it before skipping
+
+Skipping tests is a bet that the import graph saw every dependency. Shadow mode lets the repository
+show that before anything is skipped: every test still runs, and each run records what the selection
+would have run, whether any failing test was outside it, and how long the skipped tests took.
+
+```yaml
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+permissions:
+  contents: write        # ledger-branch pushes the ledger
+  pull-requests: write   # comment
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - uses: enekos/affected@v0
+        with:
+          mode: shadow
+          run: pnpm vitest run --reporter=default --reporter=json --outputFile=affected-results.json {files}
+          results: affected-results.json
+          ledger-branch: affected-ledger
+          comment: true
+```
+
+A shadow run passes no files to the runner, so `{files}` drops out and the whole suite runs. After it,
+the Action compares the runner's JSON report with the selection (`affected --compare-shadow`) and:
+
+- warns on each **miss**, a failing test the selection would have skipped, with the changed files it
+  had no chain from: the bug report for the missing edge;
+- adds the comparison and the ledger's trailing numbers to the job summary;
+- sets `full=true`, `missed`, `saved-minutes` and, with a ledger, `recall`.
+
+The step's exit code is the test command's. Reports: Vitest `--reporter=json --outputFile=<file>`,
+Jest `--json --outputFile=<file>`, Playwright `--reporter=json` with `PLAYWRIGHT_JSON_OUTPUT_NAME=<file>`
+(with `affected tests --runner playwright`). The file is deleted before the run, so a stale report
+never counts.
+
+Minutes saved are the full run's wall time scaled by the share of suite time spent in tests the
+selection would have skipped (by test count when the report has no timings). Runners that run suites in
+parallel make this an estimate, not a measurement.
+
+### The ledger
+
+`ledger: <file>` appends one JSON line per run: commit, base, event, mode, selected and total tests,
+uncertain tests, wall time, exit code and, on a full run, the failures caught (with their chain) and
+missed (with the changed files), suite time and time saved. The job summary reads it back:
+
+> **0 misses over 50 runs**: selection would have run every failing test and would have saved 412 min of 655 min (62.9%).
+
+with recall (failed tests the selection would have run), precision (selected tests that failed, over
+runs with a failure), the selected share and minutes saved, over the last `ledger-window` (50) full runs.
+That line is the one to read before switching `mode: shadow` to `mode: select`.
+
+The ledger must outlive the job. Two ways:
+
+- **`ledger-branch: affected-ledger`** (built in). The Action fetches the branch, commits the file with
+  the new line on top of it using git plumbing (the checkout is not touched), and pushes; a push that
+  loses a race starts over from the new tip. The branch starts as an orphan holding only the ledger.
+  It needs `contents: write`, which pull requests from forks never get: their runs still report in
+  their own summary, with a warning. Protect the branch from deletion, not from the Actions bot.
+- **actions/cache**, when the token cannot push. Caches are immutable and scoped to a branch: restore
+  the newest by prefix and save under a new key each run. A pull request reads the default branch's
+  cache but writes its own, so each pull request sees the default branch's runs plus its own; only
+  runs on the default branch add up across pull requests.
+
+  ```yaml
+      - uses: actions/cache/restore@v5
+        with:
+          path: .affected/ledger.jsonl
+          key: affected-ledger-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            affected-ledger-${{ github.ref_name }}-
+            affected-ledger-${{ github.event.repository.default_branch }}-
+      - uses: enekos/affected@v0
+        with:
+          mode: shadow
+          run: pnpm vitest run --reporter=default --reporter=json --outputFile=affected-results.json
+          results: affected-results.json
+          ledger: .affected/ledger.jsonl
+      - uses: actions/cache/save@v5
+        if: always()
+        with:
+          path: .affected/ledger.jsonl
+          key: affected-ledger-${{ github.ref_name }}-${{ github.run_id }}
+  ```
+
+  An artifact works the same way for a one-off audit: upload the file and download it in the next run
+  with `actions/download-artifact` and a `run-id`.
+
+### Safety net: select on pull requests, everything on main
+
+Once the ledger is convincing, switch to `mode: select` and keep full runs where they matter:
+
+```yaml
+      - uses: enekos/affected@v0
+        with:
+          run: pnpm vitest run --reporter=default --reporter=json --outputFile=affected-results.json {files}
+          results: affected-results.json
+          full-on: main, merge_group
+          ledger-branch: affected-ledger
+```
+
+`full-on` takes event names (`push`, `merge_group`, `schedule`, …) and branch names or `prefix/*`
+globs, matched against the ref of runs that are not pull requests. A match runs everything and compares
+exactly as `mode: shadow` does, so when the merge queue or `main` fails a test that the selection on
+the pull request would have skipped, the miss lands in the ledger and the summary with the changed
+files behind it. Pull requests keep selecting.
+
+`mode: order` is the other middle ground: it runs the selected tests first, closest chain first, then
+the rest, so failures show up sooner and nothing is skipped.
+
+### Blast radius on the pull request
+
+`comment: true` keeps one comment on the pull request with:
+
+- how many tests the change reaches, out of how many;
+- each hit test with its shortest import chain from the change;
+- uncertain tests (incomplete analysis) with the reason, and whether they were selected anyway;
+- in a shadow or `full-on` run, the time the selection would have skipped and any test it would have
+  missed;
+- the ledger's trailing line, when there is one.
+
+Only a comment the token's own identity wrote is updated, as with the coverage comment; `key` tells
+several apart. It needs `pull-requests: write`; with a read-only token (forks) the step warns and
+carries on.
 
 ## Coverage comment on pull requests
 
