@@ -40,6 +40,13 @@ All notable changes to this project are documented here. The format follows
 - `affected coverage` reads indexed source maps (`sections`) instead of measuring the bundle they describe.
 - `affected coverage` shows percentages rounded down to one decimal, so 99.96% no longer reads "100.0%" next to "under the minimum 100%".
 - Coverage Action: annotation paths and command messages are escaped; line links encode `#` and `?` in file names; only a comment the token's own identity wrote is updated, and a `key` can no longer break the marker; links use the commit the diff was taken at (the merge commit on a pull request); a failed test command shows next to an unmet minimum, and the step exits with the command's code; a comment too long for GitHub lists fewer files with a count of the rest instead of being cut mid-table.
+- Discover project-qualified Playwright specs and their setup dependencies, and execute the selection with `--test-list {test-list}`.
+- Runtime diffs narrow side-effect-free leaf changes through named and star re-exports on both revisions.
+- Playwright end-to-end specs are selected by any change to the app under test (`tests.app`; by default any changed file outside the test directories), since they load it through the browser and import graph alone reported them unaffected. Component-testing configs select through imports, with the template's `index.*` as a root and `index.html` as a global.
+- `@enekos/affected/playwright` exports `observe(test)`, a fixture that records the files each test's pages load (Chromium coverage through source maps, plus same-origin responses). `affected observations <dir>` merges the records with each file's blob, and `affected tests --observed <file>` narrows an app change to the specs that loaded it. Unobserved, new or since-changed files still select every spec.
+- `--compare-shadow` reads Playwright's JSON reporter for plans written by Playwright discovery, matching by project and file and listing flaky specs apart.
+- `--order` runs the hit tests first and the rest in a second run of the same command, so nothing is skipped and failures in the selection surface sooner; with `--format paths|names` it prints hits first, closest chain first.
+- `--format playwright` anchors each filter at a path separator, so `a.spec.ts` no longer also runs `xa.spec.ts`, and warns that glob entries have no app under test.
 
 ## [0.5.0] - 2026-12-03
 

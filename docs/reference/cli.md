@@ -8,7 +8,8 @@ nav_order: 2
 
 ```
 affected [options]                         which entries does the diff reach?
-affected tests [options]                   which test files? Vitest or Jest lists them
+affected tests [options]                   which test files? Vitest, Jest or Playwright lists them
+affected observations <dir> [--out <file>]  merge what the @enekos/affected/playwright fixture recorded
 affected [tests] [options] -- <command…>   run <command> with the selection
 affected coverage [reports…] [options] [-- <command…>]   measure coverage; see below
 ```
@@ -26,7 +27,7 @@ for cmd.exe.
 |---|---|
 | `-e, --entry <name>=<paths>` | An entry; repeat for several. Comma-separate several files; globs expand. |
 | `-e, --entry <glob>` | One entry per matching file, named by its path. Matches files git does not ignore. |
-| `--runner vitest\|jest` | With `tests`: the runner to ask. Defaults to the one the `test` script in `package.json` calls, else the one it depends on (Vitest when it lists both). |
+| `--runner vitest\|jest\|playwright` | With `tests`: the runner to ask. Defaults to the one the `test` script in `package.json` calls, else the one it depends on (Vitest when it lists both, Playwright when it lists neither). |
 | `--runner-config <file>` | With `tests`: the runner's config file. |
 | `-b, --base <ref>` | Compare against the fork point of `<ref>`. Defaults to `auto`, the CI target branch, unless `--changed` is given. |
 | `-c, --changed <file>` | A changed file; repeat, or `-` to read lines from stdin. |
@@ -37,15 +38,17 @@ for cmd.exe.
 | `--strict` / `--no-strict` | Select entries with unresolved dependencies on a nonempty diff. On by default with `tests`, with a command and with `--format paths\|vitest\|jest\|playwright`, so what runs is what a command would run. `--no-strict` turns it off. |
 | `--config <file>` | Read entries, globals and defaults. Defaults to `affected.config.{ts,mts,js,mjs,json}` in the working directory (JSON only in the standalone binary). |
 | `--no-config` | Ignore the config file. |
+| `--observed <file>` | With Playwright end-to-end discovery: narrow an app change to the specs that loaded the changed file in an observed full run. Unobserved or since-changed files still select every spec. |
 | `--trace <file>` | Load a JSON array of dependency edges with `from`, `to` and optional `revision` (`head` or `base`). Paths are relative to the working directory. |
 | `--shadow-out <file>` | Save the proposed test selection. Use the test file as the first root of each entry. With a command after `--`, run it on everything: a shadow run. |
-| `--compare-shadow <plan> --results <runner.json>` | Compare against a full Vitest or Jest JSON report. Exit 1 for missed failures or missing candidate results, 2 for invalid input, and 0 for agreement. |
+| `--compare-shadow <plan> --results <runner.json>` | Compare against a full Vitest, Jest or Playwright (`--reporter=json`) JSON report. A plan from Playwright discovery matches by project and file and lists flaky specs separately. Exit 1 for missed failures or missing candidate results, 2 for invalid input, and 0 for agreement. |
 | `-f, --format <format>` | `text`, `json`, `names`, `paths` (every root of each hit entry; the test file with `tests`), or `vitest`, `jest`, `playwright`: runner arguments, one per line, that run exactly the hit files or nothing. |
-| `-z, --null` | With `names`, `paths` or a runner format: end each item with NUL, not a newline, for `xargs -0` and paths with spaces. |
+| `-z, --null` | With `names`, `paths` or a runner format, and with `--order`: end each item with NUL, not a newline, for `xargs -0` and paths with spaces. |
 | `--json`, `--names` | Short for `--format json` and `--format names`. |
 | `--github-output` | Append `affected` (JSON array of hit names), `any`, `files` (as `{files}`), `matrix` (`{"entry": [...]}`), `count` and `total` to `$GITHUB_OUTPUT`. An unset `$GITHUB_OUTPUT` fails before anything is printed. |
 | `--github-summary` | Append a Markdown table of hits and their chains to `$GITHUB_STEP_SUMMARY`. |
 | `--exit-code` | Exit `0` when an entry is hit, `1` when none is. |
+| `--order` | With a command: run the hit entries first, then the rest in a second run of the same command, and exit with the first failure. Nothing is skipped. With `--format paths\|names`: hit entries first, closest chain first, then the rest (NUL-terminated with `-z`). |
 | `-h, --help` | Help. |
 | `-V, --version` | Version. |
 
