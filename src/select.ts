@@ -13,9 +13,34 @@ export function firstRoot(input: EntryInput): string | undefined {
   return input[0]
 }
 
-/** The first root of every hit entry, in entry order. */
-export function selectedPaths<Name extends string>(result: Affected<Name>, entries: Readonly<Record<Name, EntryInput>>): string[] {
-  return [...new Set(result.hit.map(name => firstRoot(entries[name])).filter(path => path !== undefined))]
+/** Every root of an entry: its files, or its tsconfig. */
+export function entryRoots(input: EntryInput): string[] {
+  if (typeof input === 'string') return [input]
+  if ('from' in input) return entryRoots(input.from)
+  return [...input]
+}
+
+/**
+ * Which roots of an entry stand for it in `{files}`, `--format paths` and the `files` output: `all` of
+ * them, as the CLI passes on, or only the `first`, the test file of a `testEntries` entry whose
+ * other roots are setup files. The helpers default to `first`.
+ */
+export type Roots = 'all' | 'first'
+
+function roots(input: EntryInput, which: Roots): string[] {
+  if (which === 'all') return entryRoots(input)
+  const first = firstRoot(input)
+  return first === undefined ? [] : [first]
+}
+
+/** The roots of every entry in `names`, in order, without repeats. */
+export function entryPaths<Name extends string>(names: readonly Name[], entries: Readonly<Record<Name, EntryInput>>, which: Roots = 'first'): string[] {
+  return [...new Set(names.flatMap(name => roots(entries[name], which)))]
+}
+
+/** The roots of every hit entry, in entry order: the first of each by default, or all of them. */
+export function selectedPaths<Name extends string>(result: Affected<Name>, entries: Readonly<Record<Name, EntryInput>>, which: Roots = 'first'): string[] {
+  return entryPaths(result.hit, entries, which)
 }
 
 function escapeRegExp(text: string): string {
@@ -35,19 +60,35 @@ export function runnerArgs(format: 'vitest' | 'jest' | 'playwright', paths: read
   }
 }
 
-/** The selection as text in `format`, one item per line. */
-export function render<Name extends string>(result: Affected<Name>, entries: Readonly<Record<Name, EntryInput>>, format: Format, onlyHits = false): string {
+/** Formats that print a list, one item per line, or NUL-terminated with `-z`. */
+export const LIST_FORMATS = ['names', 'paths', 'vitest', 'jest', 'playwright'] as const satisfies readonly Format[]
+export type ListFormat = (typeof LIST_FORMATS)[number]
+
+/** The items a list format prints. */
+export function renderList<Name extends string>(result: Affected<Name>, entries: Readonly<Record<Name, EntryInput>>, format: ListFormat, which: Roots = 'first'): string[] {
+  switch (format) {
+    case 'names':
+      return result.hit
+    case 'paths':
+      return selectedPaths(result, entries, which)
+    case 'vitest':
+    case 'jest':
+    case 'playwright':
+      return runnerArgs(format, selectedPaths(result, entries, which))
+  }
+}
+
+/** The selection as text in `format`, one item per line. `onlyHits` is the `affected tests` text view. */
+export function render<Name extends string>(result: Affected<Name>, entries: Readonly<Record<Name, EntryInput>>, format: Format, onlyHits = false, which: Roots = 'first'): string {
   switch (format) {
     case 'json':
       return JSON.stringify(result, null, 2)
     case 'names':
-      return result.hit.join('\n')
     case 'paths':
-      return selectedPaths(result, entries).join('\n')
     case 'vitest':
     case 'jest':
     case 'playwright':
-      return runnerArgs(format, selectedPaths(result, entries)).join('\n')
+      return renderList(result, entries, format, which).join('\n')
     case 'text': {
       if (!onlyHits) return result.toString()
       const lines = result.toString().split('\n').filter((_, i) => result.entries[i]?.hit)
@@ -57,27 +98,42 @@ export function render<Name extends string>(result: Affected<Name>, entries: Rea
   }
 }
 
-/** `command` with `{files}` and `{names}` replaced; the files go last when neither appears. */
+/**
+ * `command` with `{files}` and `{names}` replaced; the files go last when neither appears. An argument
+ * that only contains a placeholder, such as `--include={files}`, repeats once per item.
+ */
 export function substitute(command: readonly string[], files: readonly string[] | undefined, names: readonly string[] | undefined): string[] {
-  const placeholder = command.some(arg => arg === '{files}' || arg === '{names}')
+  const placeholder = command.some(arg => arg.includes('{files}') || arg.includes('{names}'))
   const out = command.flatMap(arg => {
-    if (arg === '{files}') return files ?? []
-    if (arg === '{names}') return names ?? []
+    if (arg.includes('{files}')) return (files ?? []).map(file => arg.replaceAll('{files}', file))
+    if (arg.includes('{names}')) return (names ?? []).map(name => arg.replaceAll('{names}', name))
     return [arg]
   })
   return placeholder || !files ? out : [...out, ...files]
 }
 
 /** `name=value` lines for $GITHUB_OUTPUT. */
-export function githubOutput<Name extends string>(result: Affected<Name>, entries: Readonly<Record<Name, EntryInput>>): string {
-  const files = selectedPaths(result, entries)
+export function githubOutput<Name extends string>(result: Affected<Name>, entries: Readonly<Record<Name, EntryInput>>, which: Roots = 'first'): string {
+  return outputLines(result.hit, selectedPaths(result, entries, which), result.entries.length)
+}
+
+/**
+ * `$GITHUB_OUTPUT` lines that select every entry, for when the analysis failed and everything runs.
+ * `any` is true even with no entries: an unknown test suite still runs.
+ */
+export function githubOutputEverything<Name extends string>(entries: Readonly<Record<Name, EntryInput>>, which: Roots = 'first'): string {
+  const names = Object.keys(entries) as Name[]
+  return outputLines(names, entryPaths(names, entries, which), names.length, true)
+}
+
+function outputLines(hit: readonly string[], files: readonly string[], total: number, any = hit.length > 0): string {
   return [
-    `affected=${JSON.stringify(result.hit)}`,
-    `any=${result.any}`,
+    `affected=${JSON.stringify(hit)}`,
+    `any=${any}`,
     `files=${JSON.stringify(files)}`,
-    `matrix=${JSON.stringify({ entry: result.hit })}`,
-    `count=${result.hit.length}`,
-    `total=${result.entries.length}`,
+    `matrix=${JSON.stringify({ entry: hit })}`,
+    `count=${hit.length}`,
+    `total=${total}`,
   ].join('\n') + '\n'
 }
 

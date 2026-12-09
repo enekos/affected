@@ -128,4 +128,5 @@ runs:
         INPUT_FETCH: ${{ inputs.fetch }}
         INPUT_VERSION: ${{ inputs.version }}
         EVENT_BEFORE: ${{ github.event.before }}
+        EVENT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: node "$GITHUB_ACTION_PATH/../action/coverage.mjs"

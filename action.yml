@@ -8,19 +8,25 @@ branding:
 inputs:
   run:
     description: >-
-      Command to run with the selection, split on whitespace. `{files}` expands to the hit test files
-      and `{names}` to the hit entry names; without either the files go last. An empty selection
-      skips it, and a failed analysis runs it on everything. Leave empty to only set outputs.
+      Command to run with the selection, split into words like a shell would: '…' and "…" quote, \ escapes,
+      newlines separate words like spaces, and nothing is expanded. `{files}` expands to the hit test
+      files and `{names}` to the hit entry names; without either the files go last. An empty
+      selection skips it, and a failed analysis runs it on everything. Leave empty to only set outputs.
     default: ''
   entries:
     description: >-
       `tests` asks Vitest or Jest for the test files. `config` uses affected.config.* or `--entry` flags in `args`.
     default: tests
   args:
-    description: 'Extra CLI arguments, split on whitespace, such as `--runner jest` or `-g .github/**`.'
+    description: >-
+      Extra CLI arguments, split into words like `run`, such as `--runner jest`, `-g '.github/**'` or
+      `-e "my app=apps/my app/tsconfig.json"`. One per line works too.
     default: ''
   base:
-    description: 'Ref to compare against. `auto` uses the pull request target branch, or the previous commit on a push.'
+    description: >-
+      Ref to compare against. `auto` uses the pull request target branch, or the previous commit on a
+      push (the default branch when the push creates the branch). A branch name such as `main` is
+      fetched into and compared as `origin/main`.
     default: auto
   working-directory:
     description: Directory to run in.
@@ -70,4 +76,5 @@ runs:
         INPUT_FETCH: ${{ inputs.fetch }}
         INPUT_VERSION: ${{ inputs.version }}
         EVENT_BEFORE: ${{ github.event.before }}
+        EVENT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: bash "$GITHUB_ACTION_PATH/action/run.sh"

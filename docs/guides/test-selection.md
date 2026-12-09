@@ -16,16 +16,20 @@ thousand of them cost little more than one — 1,183 test files resolve in ~220 
 npx affected tests                                   # what would run, and why
 npx affected tests -- vitest run {files}             # run it
 npx affected tests --runner jest -- jest {files}
-vitest run $(npx affected tests --format vitest)     # or splice runner arguments yourself
+npx affected tests --format vitest -z | xargs -0 npx vitest run   # or pass runner arguments yourself
 ```
 
 | | |
 |---|---|
 | Some tests hit | The command runs with `{files}` replaced by them (or the files appended). |
 | None hit | The command is skipped and `affected` exits 0. `--format vitest\|jest\|playwright` prints a filter that runs nothing and passes. |
+| The runner cannot list its tests (broken config) | The command runs without file arguments, the full suite. Without a command, `affected` exits 2. |
 | Every test hit | The command runs without file arguments, which is the full suite. |
 | Analysis failed (no merge base, unknown ref) | The command runs on everything. Without a command, `affected` exits 2. |
-| An import could not be resolved | Strict is on by default with `tests` and commands: the entry is selected. `--no-strict` turns it off. |
+| An import could not be resolved | Strict is on by default with `tests`, commands and the `paths` and runner formats: the entry is selected. `--no-strict` turns it off. |
+
+`-z` ends each argument with NUL, so `xargs -0` keeps a path with spaces whole; unquoted
+`$(npx affected …)` would split it. The command form needs neither.
 
 Without Vitest or Jest, use glob entries: `npx affected -e 'test/**/*.test.ts' -b auto -- node --test {files}`.
 
