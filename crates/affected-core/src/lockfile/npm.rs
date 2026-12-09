@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use crate::manifest::dependency_node;
+use crate::manifest::{dependency_node, hoisted_node};
 use crate::source::Source;
 
 type Packages = Map<String, Value>;
@@ -36,6 +36,17 @@ fn installed(packages: &Packages, from: &str, name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// A package installed directly in an importer's `node_modules`, where any file below the
+/// importer can load it: `(importer, name)` of `[<importer>/]node_modules/<name>`.
+fn hoisted(location: &str) -> Option<(&str, &str)> {
+    let (importer, name) = match location.strip_prefix("node_modules/") {
+        Some(name) => ("", name),
+        None => location.split_once("/node_modules/")?,
+    };
+    let scoped = name.starts_with('@') && name.matches('/').count() == 1;
+    (!in_modules(importer) && (scoped || !name.contains('/'))).then_some((importer, name))
 }
 
 fn in_modules(path: &str) -> bool {
@@ -98,6 +109,9 @@ fn consumers(packages: &Packages, other: &Packages, lock: &Path) -> Option<BTree
     while let Some(location) = changed.pop() {
         if !visited.insert(location.clone()) {
             continue;
+        }
+        if let Some((importer, name)) = hoisted(&location) {
+            nodes.insert(hoisted_node(&root.join(importer).join("package.json"), name));
         }
         if let Some(users) = direct.get(&location) {
             nodes.extend(users.iter().cloned());

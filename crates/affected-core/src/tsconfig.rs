@@ -1,6 +1,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use oxc_resolver::{ResolveOptions, ResolverGeneric};
 use serde_json::Value;
 
 use crate::Error;
@@ -28,6 +29,37 @@ pub(crate) struct Tsconfig {
     pub(crate) conditions: Vec<String>,
     /// The configs its `references` point at.
     pub(crate) references: Vec<PathBuf>,
+    pub(crate) jsx: Jsx,
+}
+
+/// How JSX compiles: the automatic runtime (`jsx: react-jsx` or `react-jsxdev`) imports
+/// `<jsxImportSource>/jsx-runtime` into every JSX file without any import in the source.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Jsx {
+    automatic: bool,
+    dev: bool,
+    source: Option<String>,
+}
+
+impl Jsx {
+    fn new(jsx: Option<&str>, source: Option<String>) -> Self {
+        Self { automatic: matches!(jsx, Some("react-jsx" | "react-jsxdev")), dev: jsx == Some("react-jsxdev"), source }
+    }
+
+    /// The runtime module a JSX file loads; a file's `@jsxImportSource` pragma names its package.
+    pub(crate) fn runtime(&self, pragma: Option<&str>) -> Option<String> {
+        let source = pragma.or_else(|| self.automatic.then(|| self.source.as_deref().unwrap_or("react")))?;
+        Some(format!("{source}/{}", if self.dev { "jsx-dev-runtime" } else { "jsx-runtime" }))
+    }
+}
+
+/// What resolving a file's imports takes from its nearest tsconfig.
+#[derive(Debug, Default)]
+pub(crate) struct Resolution {
+    /// The config file and every config it extends, nearest first.
+    pub(crate) configs: Vec<PathBuf>,
+    pub(crate) conditions: Vec<String>,
+    pub(crate) jsx: Jsx,
 }
 
 /// A tsconfig and, transitively, every project it references: what `tsc --build` builds.
@@ -61,6 +93,8 @@ struct Merged {
     allow_js: Option<bool>,
     conditions: Option<Vec<String>>,
     out_dir: Option<PathBuf>,
+    jsx: Option<String>,
+    jsx_import_source: Option<String>,
 }
 
 pub(crate) fn load<S: Source>(source: &S, path: &Path) -> Result<Tsconfig, Error> {
@@ -70,15 +104,17 @@ pub(crate) fn load<S: Source>(source: &S, path: &Path) -> Result<Tsconfig, Error
 
 type ConfigChain = (Merged, Vec<PathBuf>, Vec<PathBuf>);
 
-pub(crate) fn resolution_configs<S: Source>(source: &S, path: &Path) -> Result<(Vec<PathBuf>, Vec<String>), Error> {
-    let (merged, paths, _) = config_chain(source, path)?;
-    Ok((paths, merged.conditions.unwrap_or_default()))
+pub(crate) fn resolution<S: Source>(source: &S, path: &Path) -> Result<Resolution, Error> {
+    let (merged, configs, _) = config_chain(source, path)?;
+    let jsx = Jsx::new(merged.jsx.as_deref(), merged.jsx_import_source);
+    Ok(Resolution { configs, conditions: merged.conditions.unwrap_or_default(), jsx })
 }
 
 fn config_chain<S: Source>(source: &S, path: &Path) -> Result<ConfigChain, Error> {
     let mut merged = Merged::default();
     let mut configs = Vec::new();
     let mut references = Vec::new();
+    let leaf = path.parent().unwrap_or(Path::new("/"));
     let mut pending = vec![path.to_path_buf()];
     while let Some(config) = pending.pop() {
         if configs.contains(&config) {
@@ -94,7 +130,7 @@ fn config_chain<S: Source>(source: &S, path: &Path) -> Result<ConfigChain, Error
             value => value?,
         };
         let dir = config.parent().map(Path::to_path_buf).unwrap_or_default();
-        merge(&mut merged, &value, &dir);
+        merge(&mut merged, &value, &dir, leaf);
         configs.push(config);
         if configs.len() == 1 {
             references = references_of(source, &value, &dir);
@@ -153,6 +189,7 @@ fn roots<S: Source>(
         roots,
         conditions: merged.conditions.unwrap_or_default(),
         references,
+        jsx: Jsx::new(merged.jsx.as_deref(), merged.jsx_import_source),
     })
 }
 
@@ -188,19 +225,35 @@ fn references_of<S: Source>(source: &S, value: &Value, dir: &Path) -> Vec<PathBu
 
 /// An `extends` naming a package, found the way TypeScript finds it: in the nearest
 /// `node_modules`, as the named file, that file plus `.json`, or a directory's
-/// `tsconfig.json`. Symlinked workspace packages come back as their path in the repository.
+/// `tsconfig.json`; failing that through the package's `exports` (`@acme/tsconfig/base`
+/// mapped to `./configs/base.json`) or, for `#config`, the nearest `imports`.
+/// Symlinked workspace packages come back as their path in the repository.
 fn package_config<S: Source>(source: &S, dir: &Path, specifier: &str) -> Option<PathBuf> {
     let is_file = |path: &Path| source.metadata(path).is_ok_and(|metadata| metadata.is_file());
-    dir.ancestors().find_map(|ancestor| {
-        let target = ancestor.join("node_modules").join(specifier);
-        let mut with_json = target.clone().into_os_string();
-        with_json.push(".json");
-        let found =
+    let found = dir
+        .ancestors()
+        .find_map(|ancestor| {
+            let target = ancestor.join("node_modules").join(specifier);
+            let mut with_json = target.clone().into_os_string();
+            with_json.push(".json");
             [target.clone(), PathBuf::from(with_json), target.join("tsconfig.json")].into_iter().find(|candidate| {
                 candidate.extension().is_some_and(|extension| extension == "json") && is_file(candidate)
-            })?;
-        Some(source.canonicalize(&found).unwrap_or(found))
-    })
+            })
+        })
+        .or_else(|| {
+            let options = ResolveOptions {
+                tsconfig: None,
+                condition_names: ["node", "import", "require", "types", "default"].map(str::to_owned).to_vec(),
+                extensions: vec![".json".to_owned()],
+                main_files: vec!["tsconfig".to_owned()],
+                // Canonicalized below, the same way as a path found directly.
+                symlinks: false,
+                ..ResolveOptions::default()
+            };
+            let resolver = ResolverGeneric::new_with_file_system(source.clone(), options);
+            resolver.resolve(dir, specifier).ok().map(|resolution| resolution.path().to_path_buf())
+        })?;
+    Some(source.canonicalize(&found).unwrap_or(found))
 }
 
 fn strings(value: Option<&Value>) -> Option<Vec<String>> {
@@ -214,9 +267,20 @@ fn extends(value: &Value) -> Vec<String> {
     }
 }
 
-/// Fields of a nearer config win; paths stay relative to the config that declared them.
-fn merge(merged: &mut Merged, value: &Value, dir: &Path) {
-    let located = |key: &str| strings(value.get(key)).map(|items| (dir.to_path_buf(), items));
+/// TypeScript 5.5's `${configDir}`: the directory of the config being built, not of the
+/// config that declares the field, so a shared base can name each project's own files.
+const CONFIG_DIR: &str = "${configDir}";
+
+fn substitute(text: &str, leaf: &Path) -> String {
+    if text.contains(CONFIG_DIR) { text.replace(CONFIG_DIR, &glob_text(leaf)) } else { text.to_owned() }
+}
+
+/// Fields of a nearer config win; paths stay relative to the config that declared them,
+/// with `${configDir}` standing for `leaf`, the directory of the config being built.
+fn merge(merged: &mut Merged, value: &Value, dir: &Path, leaf: &Path) {
+    let located = |key: &str| {
+        strings(value.get(key)).map(|items| (dir.to_path_buf(), items.iter().map(|i| substitute(i, leaf)).collect()))
+    };
     merged.files = merged.files.take().or_else(|| located("files"));
     merged.include = merged.include.take().or_else(|| located("include"));
     merged.exclude = merged.exclude.take().or_else(|| located("exclude"));
@@ -224,23 +288,30 @@ fn merge(merged: &mut Merged, value: &Value, dir: &Path) {
     let option = |key: &str| options.and_then(|options| options.get(key));
     merged.allow_js = merged.allow_js.or_else(|| option("allowJs").and_then(Value::as_bool));
     merged.conditions = merged.conditions.take().or_else(|| strings(option("customConditions")));
-    merged.out_dir =
-        merged.out_dir.take().or_else(|| option("outDir").and_then(Value::as_str).map(|out| normalize(&dir.join(out))));
+    let text = |key: &str| option(key).and_then(Value::as_str).map(str::to_owned);
+    merged.jsx = merged.jsx.take().or_else(|| text("jsx"));
+    merged.jsx_import_source = merged.jsx_import_source.take().or_else(|| text("jsxImportSource"));
+    merged.out_dir = merged
+        .out_dir
+        .take()
+        .or_else(|| option("outDir").and_then(Value::as_str).map(|out| normalize(&dir.join(substitute(out, leaf)))));
 }
 
 fn has_wildcard(segment: &str) -> bool {
     segment.contains(['*', '?'])
 }
 
-/// A pattern whose last segment has no wildcard and no extension names a directory.
-fn pattern_glob(dir: &Path, pattern: &str) -> String {
-    let joined = normalize(&dir.join(pattern));
-    let mut text = glob_text(&joined);
+/// The globs of one include pattern. A pattern whose last segment has no wildcard may name a
+/// file or a directory, so it matches both: the path itself and every file below it. A dot
+/// in that segment is no sign of a file, as `src/lib.v2` or `.` inside `my.app` show.
+fn pattern_globs(dir: &Path, pattern: &str) -> Vec<String> {
+    let text = glob_text(&normalize(&dir.join(pattern)));
     let last = text.rsplit('/').next().unwrap_or_default();
-    if !has_wildcard(last) && !last.contains('.') {
-        text.push_str("/**/*");
+    if has_wildcard(last) {
+        return vec![text];
     }
-    text
+    let tree = format!("{}/**/*", text.trim_end_matches('/'));
+    vec![text, tree]
 }
 
 /// A path as glob text: `/` separators, since globset reads `\\` as an escape (candidates are normalized for us).
@@ -253,12 +324,21 @@ fn glob(pattern: &str) -> Result<globset::Glob, globset::Error> {
     GlobBuilder::new(pattern).literal_separator(true).build()
 }
 
+/// A webpack-style context: `*` crosses directories, as the computed part of a request may hold `/`.
+pub(crate) fn context_glob(dir: &Path, pattern: &str) -> Result<GlobSet, Error> {
+    let invalid = |error: globset::Error| Error::Tsconfig { path: dir.to_path_buf(), message: error.to_string() };
+    let text = glob_text(&normalize(&dir.join(pattern)));
+    let glob = GlobBuilder::new(&text).literal_separator(false).build().map_err(invalid)?;
+    GlobSetBuilder::new().add(glob).build().map_err(invalid)
+}
+
 pub(crate) fn glob_set(dir: &Path, patterns: &[String], directory_prefix: bool) -> Result<GlobSet, Error> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
-        let text = pattern_glob(dir, pattern);
         let invalid = |error: globset::Error| Error::Tsconfig { path: dir.to_path_buf(), message: error.to_string() };
-        builder.add(glob(&text).map_err(invalid)?);
+        for text in pattern_globs(dir, pattern) {
+            builder.add(glob(&text).map_err(invalid)?);
+        }
         if directory_prefix && !has_wildcard(pattern) {
             builder.add(glob(&format!("{}/**", glob_text(&normalize(&dir.join(pattern))))).map_err(invalid)?);
         }
@@ -332,10 +412,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_directory_pattern_includes_its_tree() {
-        assert_eq!(pattern_glob(Path::new("/repo"), "src"), "/repo/src/**/*");
-        assert_eq!(pattern_glob(Path::new("/repo"), "src/**/*.ts"), "/repo/src/**/*.ts");
-        assert_eq!(pattern_glob(Path::new("/repo/pkg"), "../server/index.ts"), "/repo/server/index.ts");
+    fn a_wildcard_free_pattern_names_a_file_or_a_directory() {
+        assert_eq!(pattern_globs(Path::new("/repo"), "src"), ["/repo/src", "/repo/src/**/*"]);
+        assert_eq!(pattern_globs(Path::new("/repo"), "src/**/*.ts"), ["/repo/src/**/*.ts"]);
+        assert_eq!(
+            pattern_globs(Path::new("/repo/pkg"), "../server/index.ts"),
+            ["/repo/server/index.ts", "/repo/server/index.ts/**/*"]
+        );
+        assert_eq!(pattern_globs(Path::new("/my.app"), "."), ["/my.app", "/my.app/**/*"]);
     }
 
     #[test]
