@@ -699,7 +699,7 @@ mod tests {
             import.meta.glob(['./c/*', other])
         "#;
         assert_eq!(of_kind("x.ts", source, Kind::Glob), ["../lib/./a/*.ts", "./pages/./*.ts", "/src/routes/*.ts"]);
-        let excluded: Vec<_> = extract(Path::new("x.ts"), source)
+        let excluded: Vec<_> = extract(Path::new("x.ts"), source, false)
             .into_iter()
             .filter_map(|s| match s.kind {
                 Kind::GlobExcept(excluded) => Some(excluded),
