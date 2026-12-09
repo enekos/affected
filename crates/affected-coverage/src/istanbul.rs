@@ -73,6 +73,9 @@ struct FileCoverage<'a> {
     input_source_map: Option<&'a RawValue>,
 }
 
+/// A source an entry is about, the directory its name is relative to, and its counts.
+type Named = (String, PathBuf, Positional);
+
 pub(crate) fn ingest(file: &Path, context: &Context<'_>) -> Ingested {
     let failed = |message: String| Ingested { warnings: vec![message], ..Ingested::default() };
     let text = match fs::read_to_string(file) {
@@ -85,7 +88,7 @@ pub(crate) fn ingest(file: &Path, context: &Context<'_>) -> Ingested {
     };
     let directory = file.parent().unwrap_or(Path::new("."));
     let entries: Vec<_> = entries.into_iter().collect();
-    let entries: Vec<Result<Vec<(String, PathBuf, Positional)>, String>> = entries
+    let entries: Vec<Result<Vec<Named>, String>> = entries
         .par_iter()
         .map(|(key, raw)| {
             let Ok(coverage) = serde_json::from_str::<FileCoverage<'_>>(raw.get()) else {
