@@ -10,6 +10,8 @@ import { affected, detectRunner, discoverTests, globEntries, githubSummary, pars
 import { quoteCmdArgument, spawnCommand, whichWindows } from '../src/spawn.ts'
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
+/** The suite may run inside an Action step itself (the coverage job): that step's inputs must not reach the Action under test. */
+const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('INPUT_')))
 
 function repo(t: TestContext, files: Record<string, string>) {
   const root = mkdtempSync(join(tmpdir(), 'affected-cli-'))
@@ -236,7 +238,7 @@ function actionOrigin(t: TestContext) {
     const output = join(clone, '.github-output')
     const summary = join(clone, '.github-summary')
     const env = {
-      ...process.env, GITHUB_ACTION_PATH: fileURLToPath(new URL('..', import.meta.url)),
+      ...hostEnv, GITHUB_ACTION_PATH: fileURLToPath(new URL('..', import.meta.url)),
       GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, AFFECTED_BIN: `'${process.execPath}' '${cli}'`,
       INPUT_RUN: `'${process.execPath}' -e "console.log(JSON.stringify(process.argv.slice(1)))" {files}`,
       INPUT_ENTRIES: 'tests', INPUT_ARGS: '', INPUT_BASE: 'auto', INPUT_SUMMARY: 'true', INPUT_FETCH: 'true', INPUT_VERSION: '',

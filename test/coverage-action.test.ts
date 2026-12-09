@@ -11,6 +11,9 @@ import { annotations, blastRadius, formatPercent, marker, renderReport, shortfal
 import { spawnCommand } from '../src/spawn.ts'
 import type { CoverageReport } from '../src/coverage.ts'
 
+/** The suite may run inside an Action step itself (the coverage job): that step's inputs must not reach the Action under test. */
+const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('INPUT_')))
+
 const counter = (covered: number, total: number) => ({ covered, total })
 
 const coverage: CoverageReport = {
@@ -251,7 +254,7 @@ test('the Action measures a run, comments on the pull request and updates the co
   const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
   const env = {
     // The nested `node --test` must not think it reports to this test runner.
-    ...process.env, NODE_TEST_CONTEXT: undefined, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_EVENT_PATH: event,
+    ...hostEnv, NODE_TEST_CONTEXT: undefined, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_EVENT_PATH: event,
     GITHUB_REPOSITORY: 'o/r', GITHUB_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     AFFECTED_BIN: `${process.execPath} ${cli}`, INPUT_BASE: 'main', INPUT_FETCH: 'true', INPUT_RUN: `${process.execPath} --test`,
     INPUT_MIN_DIFF: '30', INPUT_SELECTION: 'config', INPUT_SELECTION_ARGS: '-e test/*.test.js', INPUT_TOKEN: 'secret',

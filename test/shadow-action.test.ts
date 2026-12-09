@@ -12,6 +12,8 @@ import { renderComment } from '../action/main.mjs'
 import { compareShadow } from '../src/index.ts'
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
+/** The suite may run inside an Action step itself (the coverage job): that step's inputs must not reach the Action under test. */
+const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('INPUT_')))
 
 const record = (over: { [K in keyof LedgerRecord]?: LedgerRecord[K] | undefined } = {}): LedgerRecord => ({
   version: 1, at: '2026-12-09T00:00:00.000Z', sha: 'abcdef0123', base: 'origin/main', mode: 'shadow', full: true,
@@ -193,7 +195,7 @@ function actionOrigin(t: TestContext) {
     const output = join(clone, '.git', 'output')
     const summary = join(clone, '.git', 'summary')
     const env = {
-      ...process.env, GITHUB_ACTION_PATH: fileURLToPath(new URL('..', import.meta.url)), RUNNER_TEMP: clone + '/.git',
+      ...hostEnv, GITHUB_ACTION_PATH: fileURLToPath(new URL('..', import.meta.url)), RUNNER_TEMP: clone + '/.git',
       GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, AFFECTED_BIN: `'${process.execPath}' '${cli}'`,
       INPUT_RUN: `'${process.execPath}' runner.cjs {files}`, INPUT_RESULTS: 'results.json',
       INPUT_ENTRIES: 'tests', INPUT_ARGS: '', INPUT_BASE: 'auto', INPUT_SUMMARY: 'true', INPUT_FETCH: 'true', INPUT_VERSION: '',
