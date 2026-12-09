@@ -596,6 +596,14 @@ fn filters_apply_to_files_a_report_names_that_are_not_here() {
 }
 
 #[test]
+fn a_line_far_past_the_end_of_a_missing_file_costs_nothing() {
+    let project = Project::new();
+    project.write("cov.info", "SF:gone.js\nDA:2,0\nDA:3000000000,1\nend_of_record\n");
+    let report = project.measure(&Options { inputs: vec![PathBuf::from("cov.info")], ..project.options() });
+    assert_eq!(lines(file(&report, "gone.js")), [(2, 0), (3_000_000_000, 1)]);
+}
+
+#[test]
 fn a_report_from_another_checkout_places_a_file_at_the_top_by_its_siblings() {
     let project = Project::new();
     project.write("index.js", "export const top = 1;\n");

@@ -86,6 +86,16 @@ impl FileReport {
         totals
     }
 
+    /// The count that answers for `line`: from the per-line table when the file was read, else
+    /// from the lines the report counted.
+    pub(crate) fn hits(&self, line: u32) -> Option<u64> {
+        if self.attributed.is_empty() {
+            let at = self.lines.binary_search_by_key(&line, |hits| hits.line).ok()?;
+            return self.lines.get(at).map(|hits| hits.hits);
+        }
+        self.attributed.get(line.checked_sub(1)? as usize).copied().flatten()
+    }
+
     /// Uncovered lines as inclusive ranges.
     #[must_use]
     pub fn uncovered(&self) -> Vec<(u32, u32)> {
