@@ -49,8 +49,10 @@ impl FileSystem for Disk {
     fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
         self.0.symlink_metadata(path).map_err(|error| fs::symlink_metadata(path).err().unwrap_or(error))
     }
+    /// A link reads as its real path: a target spelled through another symlink (macOS `/var`)
+    /// or a Windows 8.3 short name still lands inside the canonical root.
     fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
-        self.0.read_link(path)
+        dunce::canonicalize(path).or_else(|_| self.0.read_link(path))
     }
     /// Without the `\\?\` verbatim prefix on Windows, so resolved paths compare equal to git's.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {

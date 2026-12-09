@@ -47,7 +47,7 @@ pub(crate) struct Package {
     entries: Vec<String>,
     /// The package tsconfig's `outDir` and the directory its sources live under.
     layout: Option<(PathBuf, PathBuf)>,
-    /// Output directories that exist but git ignores.
+    /// Output directories that git ignores or that this revision lacks.
     built: Vec<PathBuf>,
 }
 
@@ -97,12 +97,14 @@ impl Workspace {
                 built: Vec::new(),
             });
         }
-        let candidates: Vec<PathBuf> = packages
+        let (candidates, absent): (Vec<PathBuf>, Vec<PathBuf>) = packages
             .values()
             .flat_map(Package::output_roots)
-            .filter(|dir| source.metadata(dir).is_ok_and(|metadata| metadata.is_dir()))
-            .collect();
-        let built = built(source, git, candidates);
+            .partition(|dir| source.metadata(dir).is_ok_and(|metadata| metadata.is_dir()));
+        // An output directory this revision lacks is reached only through the working tree's
+        // `node_modules`, as the build there left it: it stands for this revision's source.
+        let mut built = built(source, git, candidates);
+        built.extend(absent);
         for package in packages.values_mut() {
             package.built = package.output_roots().into_iter().filter(|dir| built.contains(dir)).collect();
         }
