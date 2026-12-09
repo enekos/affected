@@ -84,14 +84,15 @@ minutes and missed 0 failures".
 Coding agents edit code and then guess what to test: the whole suite, which is slow, or nothing, which is
 wrong. `affected` gives them the exact set and the reason.
 
-- [ ] **MCP server** (`affected mcp`). Tools: `affected_tests(changed?)`, `why(entry)`,
+- [x] **MCP server** (`affected mcp`). Tools: `affected_tests(changed?)`, `why(entry)`,
       `blast_radius(file)` (which entries reach a file, asked before editing it) and `entries()`. Uses the
       config file when one exists.
-- [ ] **Agent recipes.** A Claude Code / Codex hook that runs the affected tests after edits and before
+- [x] **Agent recipes.** A Claude Code / Codex hook that runs the affected tests after edits and before
       "done", plus an `AGENTS.md` snippet.
 - [ ] **Daemon and watch mode.** Keep both graphs warm, update on file events, answer in single-digit ms,
       so agents and editors can ask after every edit.
-- [ ] **Pre-commit/pre-push.** `affected tests --uncommitted` recipes for lefthook and husky.
+- [x] **Pre-commit/pre-push.** Recipes for lefthook and husky; `affected tests --base HEAD` is the
+      uncommitted-only selection.
 - [ ] **VS Code extension.** A status bar showing "N tests affected by your changes", one-click run, and a
       "what reaches this file" view from `blast_radius`.
 

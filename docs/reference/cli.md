@@ -12,6 +12,7 @@ affected tests [options]                   which test files? Vitest, Jest or Pla
 affected observations <dir> [--out <file>]  merge what the @enekos/affected/playwright fixture recorded
 affected [tests] [options] -- <command…>   run <command> with the selection
 affected coverage [reports…] [options] [-- <command…>]   measure coverage; see below
+affected mcp [--cwd <dir>] [--config <file> | --no-config]   MCP server on stdio; see the agents guide
 ```
 
 After `--`, `{files}` expands to every root of each hit entry (only the test file with `tests`) and
