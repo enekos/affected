@@ -543,6 +543,40 @@ fn reads_lcov_and_istanbul_reports() {
 }
 
 #[test]
+fn filters_apply_to_files_a_report_names_that_are_not_here() {
+    let project = Project::new();
+    project.write(
+        "coverage/lcov.info",
+        "SF:src/math.js\nDA:2,1\nend_of_record\nSF:/ci/work/node_modules/dep/index.js\nDA:1,0\nend_of_record\n\
+         SF:gone/old.js\nDA:1,0\nend_of_record\n",
+    );
+    let options = Options { inputs: vec![PathBuf::from("coverage/lcov.info")], ..project.options() };
+    assert_eq!(paths(&project.measure(&options)), ["/ci/work/node_modules/dep/index.js", "gone/old.js", "src/math.js"]);
+    let included = project.measure(&Options { include: vec!["src".to_owned()], ..options.clone() });
+    assert_eq!(paths(&included), ["src/math.js"]);
+    let excluded =
+        project.measure(&Options { exclude: vec!["**/node_modules/**".to_owned(), "gone".to_owned()], ..options });
+    assert_eq!(paths(&excluded), ["src/math.js"]);
+}
+
+#[test]
+fn a_report_from_another_checkout_places_a_file_at_the_top_by_its_siblings() {
+    let project = Project::new();
+    project.write("index.js", "export const top = 1;\n");
+    project.commit();
+    project.write(
+        "coverage/lcov.info",
+        "SF:/home/runner/work/r/r/index.js\nDA:1,1\nend_of_record\n\
+         SF:/home/runner/work/r/r/src/math.js\nDA:2,1\nend_of_record\n\
+         SF:/elsewhere/index.js\nDA:1,1\nend_of_record\n",
+    );
+    let report = project.measure(&Options { inputs: vec![PathBuf::from("coverage/lcov.info")], ..project.options() });
+    // A bare name under some other root is still a guess.
+    assert_eq!(paths(&report), ["/elsewhere/index.js", "index.js", "src/math.js"]);
+    assert_eq!(lines(file(&report, "index.js")), [(1, 1)]);
+}
+
+#[test]
 fn finds_reports_where_tools_leave_them() {
     let project = Project::new();
     project.write("coverage/lcov.info", "SF:src/math.js\nDA:2,1\nend_of_record\n");
