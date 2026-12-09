@@ -156,9 +156,10 @@ Use `--shadow-out selection.json` alongside a full test run, then `--compare-sha
 ## What counts as an edge
 
 Static and dynamic imports, `require`, `import = require`, `import()` types, triple-slash references,
-`require.resolve`, `jest`/`vi` mocks; `import.meta.glob`, `require.context` and template-literal imports as
-globs (a file the PR adds under one hits); `new URL(…, import.meta.url)` and `join(__dirname, …)` assets;
-`.vue`/`.svelte`/`.astro` scripts; workspace packages through their `node_modules` symlinks; and each
+`require.resolve`, `createRequire`, `import.meta.resolve`, `jest`/`vi` mocks, the automatic JSX runtime;
+`import.meta.glob`, `require.context` and template-literal imports as globs (a file the PR adds under one
+hits); `new URL(…, import.meta.url)` and `join(__dirname, …)` assets; `.vue`/`.svelte`/`.astro` scripts;
+workspace packages through their `node_modules` symlinks, every `exports` condition included; and each
 installed package as its version range in the declaring `package.json`. What no import shows (generated
 code and its schema, virtual modules, templates named in strings, another repository) is declared as
 [links](docs/guides/links.md).

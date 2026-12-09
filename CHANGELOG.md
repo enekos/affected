@@ -11,6 +11,19 @@ All notable changes to this project are documented here. The format follows
 - `--shadow-out` combines with a command after `--`: it saves the selection and runs the command on everything, so a shadow run is one step.
 - `affected coverage` accepts `-b` for `--base`, like `affected` itself.
 - Globs in entry paths expand in the API and in `affected.config` (both CLIs), as they already did in `--entry`. A path that exists is still literal, so `app/[id]/page.tsx` stays itself.
+- Fixed changes the graph missed without a diagnostic:
+  - A wildcard-free tsconfig `include` entry with a dot in its last segment (`src/lib.v2`, or `.` in a directory named `my.app`) included nothing; it now matches a file or a directory of that name.
+  - `${configDir}` in an extended tsconfig's `files`, `include`, `exclude` and `outDir` is the directory of the config being built.
+  - A tsconfig `extends` naming a package subpath through its `exports` (`"@acme/tsconfig/base"`) or a `#` import is followed.
+  - An import of a package no `package.json` declares but the install hoisted (`node_modules/debug` pulled in by another dependency) is reached by lockfile changes to that package, through a `package.json#hoisted:<name>` node.
+  - `.tsx`/`.jsx` files depend on the automatic JSX runtime (`jsx: react-jsx`/`react-jsxdev`, `jsxImportSource`, or a `@jsxImportSource` pragma), so a `react` bump reaches components that never import React.
+  - `createRequire(import.meta.url)` and the functions it returns, `module.require()`, `import.meta.resolve()` and `new URL('lib/c.ts', import.meta.url)` are edges; computed forms become globs and anything else a diagnostic.
+  - `import.meta.glob` follows root-relative patterns (`/src/pages/*.ts`, from the nearest tsconfig's directory) and the `base` option; alias and computed patterns are diagnostics instead of nothing.
+  - The computed part of a template-literal or concatenated `import()`/`require()` matches across directories, as in a webpack context, so `` import(`./pages/${p}.ts`) `` reaches `pages/a/b.ts`.
+  - Vue `<script src="./a.ts">` is followed, and a `generic="T extends Record<string, number>"` attribute no longer cuts the script short. `<script lang="jsx">` parses as JSX.
+  - Every target of a package `exports`/`imports` entry is an edge, whichever condition (`browser`, `development`, …) selects it; only the module kind and `types` the importer rules out are skipped.
+  - git paths that are not UTF-8 are kept on Unix instead of dropped; elsewhere they fail the analysis.
+  - A glob whose directory lies outside the repository, or that is invalid, is a diagnostic instead of nothing.
 
 ## [0.5.0] - 2026-12-03
 

@@ -30,23 +30,31 @@ frontier is resolved in parallel, and the breadth-first parent of each file give
 | `tsconfig.json` | `files` + `include` − `exclude`, merged through `extends` (relative or package), plus every project in `references`, transitively | that tsconfig's `paths`, `baseUrl` and `customConditions` |
 | `['a.ts', 'b.ts']` | the files | each file's nearest tsconfig |
 
-Every config in the `extends` chain is a node of the graph, so editing a shared base config hits.
+Every config in the `extends` chain is a node of the graph, so editing a shared base config hits. A
+package `extends` is found in `node_modules` or through the package's `exports`
+(`"@acme/tsconfig/base"`), and `${configDir}` in a shared config's `files`, `include`, `exclude` and
+`outDir` stands for the directory of the config being built. A wildcard-free `include` entry matches a file
+or a directory of that name, so `src/lib.v2` and `.` inside `my.app` include the trees below them.
 
 ## Edges
 
 | Kind | Examples |
 |---|---|
-| Modules | `import`/`export … from`, `import()`/`require()` with a literal, `import x = require()`, `import('…')` types, `require.resolve()`, `/// <reference types>`, `jest.mock`/`vi.mock` and `requireActual`/`importActual` |
-| Globs | `import.meta.glob`, `require.context`, `` import(`./locales/${l}.json`) ``, `import('./pages/' + name)` |
-| Files | `/// <reference path>`, `new URL('./worker.ts', import.meta.url)`, `join(__dirname, 'prompts', 'a.md')`, `path.resolve(import.meta.dirname, …)` |
-| Components | `<script>` blocks of `.vue` and `.svelte` files, Astro frontmatter |
+| Modules | `import`/`export … from`, `import()`/`require()` with a literal, `import x = require()`, `import('…')` types, `require.resolve()`, `module.require()`, `createRequire(import.meta.url)` and the functions it returns, `import.meta.resolve()`, `/// <reference types>`, `jest.mock`/`vi.mock` and `requireActual`/`importActual` |
+| JSX runtime | every `.tsx`/`.jsx` file under `jsx: react-jsx`/`react-jsxdev` imports `<jsxImportSource>/jsx-runtime` (`react` by default, `jsx-dev-runtime` for `react-jsxdev`); a `@jsxImportSource` pragma names the package for its file |
+| Globs | `import.meta.glob` (with `base`, and `/src/…` relative to the nearest tsconfig's directory, or the repository root without one), `require.context` |
+| Computed requests | `` import(`./locales/${l}.json`) ``, `import('./pages/' + name)`, the same in `require()`, `import.meta.resolve()` and `new URL(…, import.meta.url)`: the computed part matches across directories, like a webpack context |
+| Files | `/// <reference path>`, `new URL('./worker.ts', import.meta.url)` (also `'worker.ts'`), `join(__dirname, 'prompts', 'a.md')`, `path.resolve(import.meta.dirname, …)` |
+| Components | `<script>` blocks of `.vue` and `.svelte` files and their `src`, Astro frontmatter |
 
 A glob is matched against each revision's file list, so a file the PR **adds** under a glob hits. A path
 that names a directory stands for everything below it, except a directory that contains the importing
 file (that is a base for further path building, not an asset).
 
-Dynamic requests with no static directory — `import(name)`, `` import(`${x}`) `` — are not edges. Declare
-what they load with [`inputs`](reference/api.html#entries).
+Dynamic requests with no static directory — `import(name)`, `` import(`${x}`) ``, `new URL(name,
+import.meta.url)`, an alias glob such as `import.meta.glob('@/pages/*')` — are not edges: each is a
+diagnostic, so the entry is uncertain and `--strict` selects it. Declare what they load with
+[`inputs`](reference/api.html#entries).
 
 ## Links
 
@@ -60,10 +68,14 @@ in `why`.
 
 - **Workspace packages** resolve through their `node_modules` symlink to their source in the repository
   and are followed like any other file. Their `package.json` joins the graph, so retargeting `exports`
-  hits.
+  hits. Every target an `exports` or `imports` entry names is an edge, whichever condition selects it
+  (`browser`, `development`, …), except the module kind and declaration conditions the importer rules out
+  (`require` for an ESM import, `types` without type imports).
 - **Installed packages** are leaves. Each stands for its version range in the nearest `package.json` that
   declares it — a node shown as `package.json#zod`. A diff hits that node only when the range changes,
-  so bumping `zod` hits exactly the files importing `zod`, and editing `scripts` hits nothing.
+  so bumping `zod` hits exactly the files importing `zod`, and editing `scripts` hits nothing. A package
+  no manifest declares but the install hoisted where the file can load it is a node such as
+  `package.json#hoisted:debug`, which any lockfile change to an installed `debug` hits.
 - **Lockfile** changes are compared on both revisions for npm (`package-lock.json`, v2/v3), pnpm
   (`pnpm-lock.yaml`, v6 and v9) and Yarn Berry (`yarn.lock`, v2+). A dependency hits when its own
   resolution changes or anything it transitively reaches does, peer-resolved snapshots included, so a

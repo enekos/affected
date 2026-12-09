@@ -148,6 +148,15 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
       barrel import of a generated package stops standing for every schema.
 - [ ] Cross-repo links walk the other checkout's graph instead of matching its changed files.
 - [ ] Yarn PnP.
+- [x] Silent misses found by the 2026-12-09 audit: dotted wildcard-free `include`, `${configDir}`, `extends`
+      through `exports`, hoisted undeclared packages, the automatic JSX runtime, `createRequire`/
+      `import.meta.resolve`/`module.require`/scheme-less `new URL`, `import.meta.glob` `base` and root
+      patterns, recursive computed requests, Vue `<script src>` and `generic`, every `exports` condition,
+      non-UTF-8 git paths.
+- [ ] Alias globs (`import.meta.glob('@/pages/*')`) are diagnostics; expand them through tsconfig `paths`.
+- [ ] Root-relative `import.meta.glob` assumes the nearest tsconfig's directory is the Vite root; read
+      `root` from `vite.config`.
+- [ ] Aliases of `require` other than `createRequire` (`const r = require`) are not followed.
 
 ## How to measure
 
