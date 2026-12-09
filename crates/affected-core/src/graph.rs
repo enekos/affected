@@ -160,6 +160,7 @@ struct Context {
     /// The nearest tsconfig does not load (say it extends a file a build generates), so
     /// relative imports resolve without it rather than not at all.
     unreadable_tsconfig: bool,
+    jsx: tsconfig::Jsx,
 }
 
 /// A file under one resolution context.
@@ -177,6 +178,7 @@ struct Dependencies {
 struct FileConfig {
     paths: Vec<PathBuf>,
     conditions: Vec<String>,
+    jsx: tsconfig::Jsx,
     error: Option<String>,
 }
 
@@ -261,6 +263,7 @@ impl<'c, S: Source> Walker<'c, S> {
                         tsconfig: Some(project.path),
                         conditions: project.conditions,
                         unreadable_tsconfig: false,
+                        jsx: project.jsx,
                     });
                     for file in project.configs.into_iter().chain(project.roots) {
                         if let Some(id) = graph.insert(file, None) {
@@ -270,7 +273,12 @@ impl<'c, S: Source> Walker<'c, S> {
                 }
             }
             Entry::Files(files) => {
-                let context = Arc::new(Context { tsconfig: None, conditions: Vec::new(), unreadable_tsconfig: false });
+                let context = Arc::new(Context {
+                    tsconfig: None,
+                    conditions: Vec::new(),
+                    unreadable_tsconfig: false,
+                    jsx: tsconfig::Jsx::default(),
+                });
                 for file in files.iter().filter(|file| self.source.metadata(file).is_ok()) {
                     if let Some(id) = graph.insert(file.clone(), None) {
                         frontier.push((id, Arc::clone(&context)));
@@ -339,10 +347,11 @@ impl<'c, S: Source> Walker<'c, S> {
                 .map(|p| p.join("tsconfig.json"))
                 .find(|p| self.source.metadata(p).is_ok())
             {
-                match tsconfig::resolution_configs(&self.source, &path) {
-                    Ok((paths, conditions)) => {
-                        config.paths = paths;
-                        config.conditions = conditions;
+                match tsconfig::resolution(&self.source, &path) {
+                    Ok(resolution) => {
+                        config.paths = resolution.configs;
+                        config.conditions = resolution.conditions;
+                        config.jsx = resolution.jsx;
                     }
                     Err(error) => {
                         config.paths.push(path);
@@ -399,58 +408,26 @@ impl<'c, S: Source> Walker<'c, S> {
                 tsconfig: config.paths.first().cloned(),
                 conditions: config.conditions.clone(),
                 unreadable_tsconfig: config.error.is_some(),
+                jsx: config.jsx.clone(),
             };
             &local
         } else {
             context
         };
-        for spec in self.parses.specifiers(&self.source, file).iter().filter(|s| self.types || !s.type_only) {
+        let specifiers = self.parses.specifiers(&self.source, file);
+        // The automatic JSX runtime is an import the source never spells out.
+        if matches!(file.extension().and_then(|s| s.to_str()), Some("tsx" | "jsx")) {
+            let pragma = specifiers.iter().find(|s| s.kind == Kind::JsxImportSource).map(|s| &*s.request);
+            if let Some(runtime) = context.jsx.runtime(pragma) {
+                let spec = Specifier { request: runtime.into(), type_only: false, kind: Kind::Module };
+                self.resolve_request(context, file, &spec, deps);
+            }
+        }
+        for spec in specifiers.iter().filter(|s| self.types || !s.type_only) {
             let request = &spec.request;
             match &spec.kind {
-                Kind::Module | Kind::Require | Kind::DynamicImport => {
-                    let ext = file.extension().and_then(|s| s.to_str());
-                    let require =
-                        spec.kind == Kind::Require || (spec.kind == Kind::Module && matches!(ext, Some("cts" | "cjs")));
-                    // A TS static import can emit either module kind. Keep both runtime branches
-                    // for package specifiers when the file extension does not determine its emit.
-                    let ambiguous =
-                        spec.kind == Kind::Module && matches!(ext, Some("ts" | "tsx")) && !request.starts_with('.');
-                    let modes: &[bool] = if ambiguous { &[false, true] } else { std::slice::from_ref(&require) };
-                    let mut resolved = false;
-                    for &require in modes {
-                        if !spec.type_only {
-                            let resolver = self.resolver(context, Mode { require, types: false });
-                            resolved |= self.resolve_module(&resolver, file, request, &mut deps.files);
-                        }
-                        if self.types {
-                            let resolver = self.resolver(context, Mode { require, types: true });
-                            let typed = self.resolve_module(&resolver, file, request, &mut deps.files);
-                            if spec.type_only {
-                                resolved |= typed;
-                            }
-                        }
-                    }
-                    // A linked request is accounted for even when nothing is there to resolve.
-                    if let Some(targets) = self.links.of_import(file, request) {
-                        resolved = true;
-                        for target in &targets {
-                            self.resolve_target(target, deps);
-                        }
-                    }
-                    if !resolved {
-                        deps.unknown.push(format!("unresolved module {request}"));
-                    }
-                    // Retain the alias as a graph input when a tracked symlink itself changes.
-                    if request.starts_with('.') {
-                        let path = tsconfig::normalize(&dir.join(&**request));
-                        deps.files.extend(
-                            path.ancestors()
-                                .take_while(|p| p.starts_with(&self.root))
-                                .filter(|p| self.source.symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
-                                .map(Path::to_owned),
-                        );
-                    }
-                }
+                Kind::Module | Kind::Require | Kind::DynamicImport => self.resolve_request(context, file, spec, deps),
+                Kind::JsxImportSource => {}
                 Kind::Unknown => deps.unknown.push(request.to_string()),
                 Kind::File => {
                     let path = tsconfig::normalize(&dir.join(&**request));
@@ -459,9 +436,57 @@ impl<'c, S: Source> Walker<'c, S> {
                         self.resolve_path(&path, &mut deps.files);
                     }
                 }
-                Kind::Glob => self.resolve_glob(dir, request, &[], &mut deps.files),
-                Kind::GlobExcept(excluded) => self.resolve_glob(dir, request, excluded, &mut deps.files),
+                Kind::Glob => self.resolve_glob(dir, request, &[], deps),
+                Kind::GlobExcept(excluded) => self.resolve_glob(dir, request, excluded, deps),
+                Kind::Context => self.resolve_context(dir, request, deps),
             }
+        }
+    }
+
+    /// A module request, in every module kind the importing file may emit.
+    fn resolve_request(&self, context: &Context, file: &Path, spec: &Specifier, deps: &mut Dependencies) {
+        let dir = file.parent().unwrap_or(&self.root);
+        let request = &spec.request;
+        let ext = file.extension().and_then(|s| s.to_str());
+        let require = spec.kind == Kind::Require || (spec.kind == Kind::Module && matches!(ext, Some("cts" | "cjs")));
+        // A TS static import can emit either module kind. Keep both runtime branches
+        // for package specifiers when the file extension does not determine its emit.
+        let ambiguous = spec.kind == Kind::Module && matches!(ext, Some("ts" | "tsx")) && !request.starts_with('.');
+        let modes: &[bool] = if ambiguous { &[false, true] } else { std::slice::from_ref(&require) };
+        let mut resolved = false;
+        for &require in modes {
+            let mode = |types| Mode { require, types };
+            if !spec.type_only {
+                let resolver = self.resolver(context, Mode { require, types: false });
+                resolved |= self.resolve_module(&resolver, mode(false), file, request, &mut deps.files);
+            }
+            if self.types {
+                let resolver = self.resolver(context, Mode { require, types: true });
+                let typed = self.resolve_module(&resolver, mode(true), file, request, &mut deps.files);
+                if spec.type_only {
+                    resolved |= typed;
+                }
+            }
+        }
+        // A linked request is accounted for even when nothing is there to resolve.
+        if let Some(targets) = self.links.of_import(file, request) {
+            resolved = true;
+            for target in &targets {
+                self.resolve_target(target, deps);
+            }
+        }
+        if !resolved {
+            deps.unknown.push(format!("unresolved module {request}"));
+        }
+        // Retain the alias as a graph input when a tracked symlink itself changes.
+        if request.starts_with('.') {
+            let path = tsconfig::normalize(&dir.join(&**request));
+            deps.files.extend(
+                path.ancestors()
+                    .take_while(|p| p.starts_with(&self.root))
+                    .filter(|p| self.source.symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
+                    .map(Path::to_owned),
+            );
         }
     }
 
@@ -492,6 +517,7 @@ impl<'c, S: Source> Walker<'c, S> {
     fn resolve_module(
         &self,
         resolver: &ResolverGeneric<S>,
+        mode: Mode,
         file: &Path,
         request: &str,
         found: &mut Vec<PathBuf>,
@@ -512,6 +538,7 @@ impl<'c, S: Source> Walker<'c, S> {
                 && is_followed(&self.root, package.realpath())
             {
                 found.push(package.realpath().to_path_buf());
+                self.resolve_conditions(resolver, mode, package.realpath(), request, bare, found);
             }
         }
         // An installed package, or one that does not resolve: the dependency its nearest manifest declares.
@@ -521,7 +548,55 @@ impl<'c, S: Source> Walker<'c, S> {
             found.push(manifest::dependency_node(&manifest, name));
             return true;
         }
+        // An undeclared package hoisted beside a declared one: what the lockfile installs under its name.
+        if bare.is_some()
+            && let Ok(resolution) = &resolution
+            && let Some(node) = manifest::hoisted_node_of(&self.root, resolution.path())
+        {
+            found.push(node);
+        }
         resolution.is_ok()
+    }
+
+    /// Every target of the `exports` or `imports` entry `request` matched, under any condition
+    /// `mode` does not rule out.
+    fn resolve_conditions(
+        &self,
+        resolver: &ResolverGeneric<S>,
+        mode: Mode,
+        manifest: &Path,
+        request: &str,
+        bare: Option<&str>,
+        found: &mut Vec<PathBuf>,
+    ) {
+        let Some(dir) = manifest.parent() else { return };
+        let fields = self.manifests.fields(&self.source, manifest);
+        let (field, key, exports) = match bare {
+            Some(name) if !request.starts_with('#') => {
+                (&fields.exports, format!(".{}", request.get(name.len()..).unwrap_or_default()), true)
+            }
+            _ => (&fields.imports, request.to_owned(), false),
+        };
+        let Some(field) = field else { return };
+        // The module kind and declaration mode are known; any other condition may be set.
+        let mut skipped = vec![if mode.require { "import" } else { "require" }];
+        if !mode.types {
+            skipped.push("types");
+        }
+        for target in manifest::condition_targets(field, &key, exports, &skipped) {
+            if let Ok(resolution) = resolver.resolve(dir, &target)
+                && is_followed(&self.root, resolution.path())
+            {
+                found.push(resolution.path().to_path_buf());
+            }
+        }
+    }
+
+    /// The directory a root-relative glob (`/src/pages/*.ts`) starts from: Vite's project root,
+    /// taken to be the directory of the file's nearest tsconfig, or the repository root.
+    fn project_dir(&self, dir: &Path) -> PathBuf {
+        let config = self.file_config(dir);
+        config.paths.first().and_then(|path| path.parent()).map_or_else(|| self.root.clone(), Path::to_path_buf)
     }
 
     /// A file, or every file below a directory.
@@ -535,17 +610,43 @@ impl<'c, S: Source> Walker<'c, S> {
         }
     }
 
-    fn resolve_glob(&self, dir: &Path, pattern: &str, excluded: &[String], found: &mut Vec<PathBuf>) {
-        let patterns = [pattern.to_owned()];
-        let Ok(globs) = tsconfig::glob_set(dir, &patterns, false) else { return };
+    fn resolve_glob(&self, dir: &Path, pattern: &str, excluded: &[String], deps: &mut Dependencies) {
+        let mut project = None;
+        let mut anchored = |pattern: &str| match pattern.strip_prefix('/') {
+            Some(rest) => {
+                project.get_or_insert_with(|| self.project_dir(dir)).join(rest).to_string_lossy().into_owned()
+            }
+            None => pattern.to_owned(),
+        };
+        let patterns = [anchored(pattern)];
+        let excluded: Vec<String> = excluded.iter().map(|pattern| anchored(pattern)).collect();
+        let (globs, exclude) =
+            match (tsconfig::glob_set(dir, &patterns, false), tsconfig::glob_set(dir, &excluded, false)) {
+                (Ok(globs), Ok(exclude)) => (globs, exclude),
+                (Err(error), _) | (_, Err(error)) => {
+                    return deps.unknown.push(format!("invalid glob {pattern}: {error}"));
+                }
+            };
         let base = tsconfig::static_prefix(dir, &patterns);
         if !is_followed(&self.root, &base) {
-            return;
+            return deps.unknown.push(format!("glob outside the repository {pattern}"));
         }
-        let Ok(exclude) = tsconfig::glob_set(dir, excluded, false) else { return };
-        found.extend(
+        deps.files.extend(
             self.source.files_under(&base).into_iter().filter(|path| globs.is_match(path) && !exclude.is_match(path)),
         );
+    }
+
+    /// A computed request: every file its glob matches, its `*` crossing directories.
+    fn resolve_context(&self, dir: &Path, pattern: &str, deps: &mut Dependencies) {
+        let globs = match tsconfig::context_glob(dir, pattern) {
+            Ok(globs) => globs,
+            Err(error) => return deps.unknown.push(format!("invalid glob {pattern}: {error}")),
+        };
+        let base = tsconfig::static_prefix(dir, &[pattern.to_owned()]);
+        if !is_followed(&self.root, &base) {
+            return deps.unknown.push(format!("computed request outside the repository {pattern}"));
+        }
+        deps.files.extend(self.source.files_under(&base).into_iter().filter(|path| globs.is_match(path)));
     }
 }
 

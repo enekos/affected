@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::manifest::dependency_node;
+use crate::manifest::{dependency_node, hoisted_node};
 use crate::source::Source;
 
 #[derive(Default)]
@@ -67,9 +67,10 @@ struct Package {
 
 impl Resolution {
     /// The declared dependencies, as (importer, name), whose resolution here differs from
-    /// `other` directly or through anything they reach. A changed workspace package also
-    /// changes every dependency linking to it, as npm links do.
-    fn changed_against<'a>(&'a self, other: &Self) -> BTreeSet<(&'a str, &'a str)> {
+    /// `other` directly or through anything they reach, and the names of every package
+    /// changed that way, which a hoisting install may let any file load. A changed
+    /// workspace package also changes every dependency linking to it, as npm links do.
+    fn changed_against<'a>(&'a self, other: &Self) -> (BTreeSet<(&'a str, &'a str)>, BTreeSet<&'a str>) {
         let mut parents: BTreeMap<Target, Vec<Target>> = BTreeMap::new();
         let mut users: BTreeMap<&Target, Vec<(&str, &str)>> = BTreeMap::new();
         let mut changed = Vec::new();
@@ -109,8 +110,23 @@ impl Resolution {
             }
             visited.insert(target);
         }
-        direct
+        let installed = visited
+            .iter()
+            .filter_map(|target| match target {
+                Target::Package(id) => self.packages.get_key_value(id).and_then(|(id, _)| package_name(id)),
+                Target::Importer(_) => None,
+            })
+            .collect();
+        (direct, installed)
     }
+}
+
+/// The package name of a pnpm or Yarn package id: `/@s/x@1.0.0`, `x@1.0.0(peer@2)`, `x@npm:1.0.0`.
+fn package_name(id: &str) -> Option<&str> {
+    let id = id.strip_prefix('/').unwrap_or(id);
+    let start = usize::from(id.starts_with('@'));
+    let at = id.get(start..)?.find('@')? + start;
+    id.get(..at).filter(|name| !name.is_empty())
 }
 
 /// A workspace directory as the lockfile names it, `.` or a relative path inside the
@@ -157,9 +173,13 @@ fn precise(
     if old.settings != new.settings {
         return None;
     }
-    let mut changed = old.changed_against(&new);
-    changed.extend(new.changed_against(&old));
-    Some(changed.into_iter().map(|(dir, name)| dependency_node(&manifest(root, dir), name)).collect())
+    let (mut changed, mut installed) = old.changed_against(&new);
+    let (added, reinstalled) = new.changed_against(&old);
+    changed.extend(added);
+    installed.extend(reinstalled);
+    let declared = changed.into_iter().map(|(dir, name)| dependency_node(&manifest(root, dir), name));
+    let hoisted = installed.into_iter().map(|name| hoisted_node(&manifest(root, ""), name));
+    Some(declared.chain(hoisted).collect())
 }
 
 pub(crate) fn compare(root: &Path, head: &impl Source, base: Option<&impl Source>, changed: &[PathBuf]) -> Impact {
@@ -192,6 +212,14 @@ pub(crate) fn compare(root: &Path, head: &impl Source, base: Option<&impl Source
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_names_of_lockfile_ids() {
+        assert_eq!(package_name("/@s/x@1.0.0"), Some("@s/x"));
+        assert_eq!(package_name("x@1.0.0(peer@2.0.0)"), Some("x"));
+        assert_eq!(package_name("x@npm:1.0.0"), Some("x"));
+        assert_eq!(package_name("github.com/a/b"), None);
+    }
 
     #[test]
     fn relative_paths_stay_inside_the_lockfile_directory() {
@@ -239,7 +267,9 @@ mod tests {
             ]),
         };
         let (old, new) = (build("v1"), build("v2"));
-        assert_eq!(new.changed_against(&old), BTreeSet::from([("app", "lib"), ("lib", "a")]));
-        assert!(old.changed_against(&build("v1")).is_empty());
+        let (declared, installed) = new.changed_against(&old);
+        assert_eq!(declared, BTreeSet::from([("app", "lib"), ("lib", "a")]));
+        assert_eq!(installed, BTreeSet::from(["a", "leaf"]));
+        assert!(old.changed_against(&build("v1")).0.is_empty());
     }
 }
