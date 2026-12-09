@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { affected, detectRunner, discoverTests, globEntries, githubSummary, parseConfig, runnerArgs, substitute, testEntries } from '../src/index.ts'
+import { quoteCmdArgument, spawnCommand, whichWindows } from '../src/spawn.ts'
 
 const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
 
@@ -207,39 +208,85 @@ test('GitHub summary and substitution helpers', t => {
   assert.deepEqual(readFileSync(join(root, 'src/b.ts'), 'utf8'), 'export const b = 2')
 })
 
-test('the GitHub Action deepens a shallow pull request checkout and runs the selection', { skip: process.platform === 'win32' }, t => {
+/** An origin whose `feature` branch is 61 commits past `main`, changing src/b.ts, while `main` moves on. */
+function actionOrigin(t: TestContext) {
   const { root: origin, write } = repo(t, { ...suite, ...fakeVitest })
-  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: 'pipe' })
-  git(origin, 'checkout', '-qb', 'feature')
+  const git = (...args: string[]) => execFileSync('git', ['-C', origin, ...args], { encoding: 'utf8', stdio: 'pipe' })
+  git('checkout', '-qb', 'feature')
   for (let i = 0; i < 60; i++) {
     write({ [`notes/${i}.md`]: String(i) })
-    git(origin, 'add', '-A')
-    git(origin, 'commit', '-qm', `note ${i}`)
+    git('add', '-A')
+    git('commit', '-qm', `note ${i}`)
   }
   write({ 'src/b.ts': 'export const b = 2' })
-  git(origin, 'commit', '-qam', 'change b')
-  git(origin, 'checkout', '-q', 'main')
+  git('commit', '-qam', 'change b')
+  git('checkout', '-q', 'main')
   write({ 'main.md': 'moves on' })
-  git(origin, 'add', '-A')
-  git(origin, 'commit', '-qm', 'main moves on')
+  git('add', '-A')
+  git('commit', '-qm', 'main moves on')
 
-  const clone = mkdtempSync(join(tmpdir(), 'affected-action-'))
-  t.after(() => rmSync(clone, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
-  execFileSync('git', ['clone', '-q', '--depth=1', '--branch', 'feature', `file://${origin}`, clone], { stdio: 'pipe' })
-  const output = join(clone, '.github-output')
-  const summary = join(clone, '.github-summary')
-  const action = fileURLToPath(new URL('../action/run.sh', import.meta.url))
-  const env = {
-    ...process.env, GITHUB_BASE_REF: 'main', GITHUB_ACTION_PATH: fileURLToPath(new URL('..', import.meta.url)),
-    GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, AFFECTED_BIN: `${process.execPath} ${cli}`,
-    INPUT_RUN: `${process.execPath} -e console.log(JSON.stringify(process.argv.slice(1))) {files}`,
-    INPUT_ENTRIES: 'tests', INPUT_ARGS: '', INPUT_BASE: 'auto', INPUT_SUMMARY: 'true', INPUT_FETCH: 'true', INPUT_VERSION: '', EVENT_BEFORE: '',
+  /** Runs the Action in a fresh depth-1 clone of `feature`, as actions/checkout leaves it. */
+  return (inputs: Record<string, string>) => {
+    const clone = mkdtempSync(join(tmpdir(), 'affected-action-'))
+    t.after(() => rmSync(clone, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }))
+    execFileSync('git', ['clone', '-q', '--depth=1', '--branch', 'feature', `file://${origin}`, clone], { stdio: 'pipe' })
+    // actions/checkout fetches one ref: no origin/main, no origin/HEAD.
+    execFileSync('git', ['-C', clone, 'remote', 'set-head', 'origin', '-d'], { stdio: 'pipe' })
+    const output = join(clone, '.github-output')
+    const summary = join(clone, '.github-summary')
+    const env = {
+      ...process.env, GITHUB_ACTION_PATH: fileURLToPath(new URL('..', import.meta.url)),
+      GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, AFFECTED_BIN: `'${process.execPath}' '${cli}'`,
+      INPUT_RUN: `'${process.execPath}' -e "console.log(JSON.stringify(process.argv.slice(1)))" {files}`,
+      INPUT_ENTRIES: 'tests', INPUT_ARGS: '', INPUT_BASE: 'auto', INPUT_SUMMARY: 'true', INPUT_FETCH: 'true', INPUT_VERSION: '',
+      EVENT_BEFORE: '', EVENT_DEFAULT_BRANCH: '', GITHUB_BASE_REF: '', AFFECTED_BASE: '', ...inputs,
+    }
+    const result = spawnSync('bash', [fileURLToPath(new URL('../action/run.sh', import.meta.url))], { cwd: clone, encoding: 'utf8', env })
+    const read = (file: string) => { try { return readFileSync(file, 'utf8') } catch { return '' } }
+    return { ...result, output: read(output), summary: read(summary) }
   }
-  const run = spawnSync('bash', [action], { cwd: clone, encoding: 'utf8', env })
+}
+
+test('the GitHub Action deepens a shallow pull request checkout and runs the selection', { skip: process.platform === 'win32' }, t => {
+  const action = actionOrigin(t)
+  const run = action({ GITHUB_BASE_REF: 'main' })
   assert.equal(run.status, 0, run.stderr)
   assert.equal(run.stdout, '["src/a.test.ts"]\n', run.stderr)
-  assert.match(readFileSync(output, 'utf8'), /^affected=\["src\/a.test.ts"\]\nany=true\nfiles=\["src\/a.test.ts"\]\n/)
-  assert.match(readFileSync(summary, 'utf8'), /1 of 3 selected/)
+  assert.match(run.output, /^affected=\["src\/a.test.ts"\]\nany=true\nfiles=\["src\/a.test.ts"\]\n/)
+  assert.match(run.summary, /1 of 3 selected/)
+})
+
+test('the GitHub Action fetches the base it is given into origin/', { skip: process.platform === 'win32' }, t => {
+  const action = actionOrigin(t)
+  for (const inputs of [
+    { INPUT_BASE: 'main' },
+    { INPUT_BASE: 'origin/main' },
+    { AFFECTED_BASE: 'origin/main' },
+    { AFFECTED_BASE: 'main' },
+    // A push that creates the branch: no previous commit, and actions/checkout made no origin/HEAD.
+    { EVENT_BEFORE: '0000000000000000000000000000000000000000', EVENT_DEFAULT_BRANCH: 'main' },
+    { EVENT_BEFORE: '0000000000000000000000000000000000000000' },
+  ]) {
+    const run = action(inputs)
+    assert.equal(run.status, 0, `${JSON.stringify(inputs)}: ${run.stderr}`)
+    assert.equal(run.stdout, '["src/a.test.ts"]\n', `${JSON.stringify(inputs)}: ${run.stderr}`)
+    assert.match(run.summary, /fork point with `origin\/main`/, JSON.stringify(inputs))
+  }
+})
+
+test('the GitHub Action splits run and args like a shell, without expanding anything', { skip: process.platform === 'win32' }, t => {
+  const action = actionOrigin(t)
+  const run = action({
+    GITHUB_BASE_REF: 'main', INPUT_ENTRIES: 'config',
+    INPUT_ARGS: `-e "a b=src/a.test.ts"\n-e 'c=src/c.test.ts'\n--no-strict`,
+    INPUT_RUN: `'${process.execPath}' -e "console.log(JSON.stringify(process.argv.slice(1)))"\n"two words" '$HOME' "$(id)" '' --n={names}`,
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(run.stdout, '["two words","$HOME","$(id)","","--n=a b"]\n')
+  assert.match(run.output, /^affected=\["a b"\]\n/)
+  const unbalanced = action({ GITHUB_BASE_REF: 'main', INPUT_ARGS: '-e "a=src/a.test.ts' })
+  assert.equal(unbalanced.status, 2)
+  assert.match(unbalanced.stderr, /check the quotes/)
 })
 
 test('Mermaid shares dependency nodes, labels base edges and accounts for every changed input', t => {
@@ -275,4 +322,98 @@ test('Mermaid bounds fan-out while the JSON report keeps the whole selection', t
   assert.equal(graph.status, 0, graph.stderr)
   assert.match(graph.stdout, /5 additional entries/)
   assert.equal(JSON.parse(run([...args, '-c', 'src/b.ts', '--json']).stdout).entries.length, 25)
+})
+
+test('paths and runner formats select uncertain entries, and -z separates items with NUL', t => {
+  const { root, write, run } = repo(t, { ...suite, 'src/my dir/d.test.ts': 'import(variable)' })
+  write({ 'src/b.ts': 'export const b = 2' })
+  const args = ['-e', 'src/**/*.test.ts', '-b', 'main']
+  assert.equal(run([...args, '-f', 'paths']).stdout, 'src/a.test.ts\nsrc/my dir/d.test.ts\n')
+  assert.equal(run([...args, '-f', 'vitest']).stdout, '--passWithNoTests\nsrc/a.test.ts\nsrc/my dir/d.test.ts\n')
+  assert.equal(run([...args, '-f', 'paths', '--no-strict']).stdout, 'src/a.test.ts\n')
+  assert.equal(run([...args, '--names']).stdout, 'src/a.test.ts\n', 'names reports, it does not run')
+  assert.equal(run([...args, '-f', 'paths', '-z']).stdout, 'src/a.test.ts\0src/my dir/d.test.ts\0')
+  assert.equal(run([...args, '-f', 'jest', '--null']).stdout, '--passWithNoTests\0--runTestsByPath\0src/a.test.ts\0src/my dir/d.test.ts\0')
+  assert.equal(run([...args, '-z']).status, 2, '-z needs a list format')
+  if (process.platform === 'win32') return
+  // The documented recipe: xargs -0 keeps a path with a space whole.
+  write({ 'echo.cjs': 'console.log(JSON.stringify(process.argv.slice(2)))' })
+  const xargs = spawnSync('sh', ['-c', `'${process.execPath}' '${cli}' -e 'src/**/*.test.ts' -b main -f vitest -z | xargs -0 '${process.execPath}' echo.cjs`], { cwd: root, encoding: 'utf8' })
+  assert.equal(xargs.stdout, '["--passWithNoTests","src/a.test.ts","src/my dir/d.test.ts"]\n', xargs.stderr)
+})
+
+test('a command gets every root of a hit entry, and repeats an argument holding a placeholder', t => {
+  const { write, run } = repo(t, suite)
+  const echo = ['--', process.execPath, '-e', 'console.log(JSON.stringify(process.argv.slice(1)))']
+  write({ 'src/c.ts': 'export const c = 2' })
+  const args = ['-e', 'group=src/a.test.ts,src/c.test.ts', '-e', 'other=src/a.ts', '-b', 'main']
+  assert.equal(run([...args, ...echo, 'x', '--file={files}', '{names}']).stdout, '["x","--file=src/a.test.ts","--file=src/c.test.ts","group"]\n')
+  assert.equal(run([...args, '-f', 'paths']).stdout, 'src/a.test.ts\nsrc/c.test.ts\n')
+  const output = join(mkdtempSync(join(tmpdir(), 'affected-out-')), 'out')
+  t.after(() => rmSync(dirname(output), { recursive: true, force: true }))
+  assert.equal(run([...args, '--github-output'], { GITHUB_OUTPUT: output }).status, 0)
+  assert.match(readFileSync(output, 'utf8'), /^files=\["src\/a.test.ts","src\/c.test.ts"\]$/m)
+  assert.deepEqual(substitute(['--x={files}', '-y'], ['a', 'b'], undefined), ['--x=a', '--x=b', '-y'])
+  assert.deepEqual(substitute(['--x={files}'], undefined, undefined), [], 'no file list drops the argument')
+})
+
+test('papercuts: version, empty commands, --types over the config, and GitHub files checked first', t => {
+  const { write, run } = repo(t, { ...suite, 'src/t.test.ts': "import type { B } from './tb'", 'src/tb.ts': 'export type B = 1',
+    'affected.config.json': JSON.stringify({ entries: { t: 'src/t.test.ts' }, base: 'main', types: false }) })
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }
+  assert.equal(run(['-V']).stdout, `affected ${pkg.version}\n`)
+  assert.equal(run(['--version']).status, 0)
+
+  const empty = run(['--'])
+  assert.equal(empty.status, 2)
+  assert.match(empty.stderr, /missing command after --/)
+
+  write({ 'src/tb.ts': 'export type B = 2' })
+  assert.equal(run(['--names']).stdout, '', 'the config turns types off')
+  assert.equal(run(['--types', '--names']).stdout, 't\n', '--types wins over the config')
+  assert.equal(run(['--types', '--no-types', '--names']).stdout, '', 'the last flag wins')
+
+  const unset = run(['--names', '--github-output'], { GITHUB_OUTPUT: '' })
+  assert.equal(unset.status, 2)
+  assert.equal(unset.stdout, '', 'nothing is printed before the error')
+  assert.equal(unset.stderr, 'affected: --github-output needs $GITHUB_OUTPUT\n')
+})
+
+test('a failed analysis or runner still writes outputs and runs everything', t => {
+  const { root, write, run } = repo(t, { ...suite, ...fakeVitest })
+  const echo = ['--', process.execPath, '-e', 'console.log(JSON.stringify(process.argv.slice(1)))']
+  const output = join(root, '.out')
+  const failed = run(['-e', 'src/*.test.ts', '-b', 'no-such-ref', '--github-output', ...echo, '{files}'], { GITHUB_OUTPUT: output })
+  assert.equal(failed.status, 0, failed.stderr)
+  assert.equal(failed.stdout, '["src/[id].test.ts","src/a.test.ts","src/c.test.ts"]\n')
+  assert.match(readFileSync(output, 'utf8'), /^affected=\["src\/\[id\].test.ts","src\/a.test.ts","src\/c.test.ts"\]\nany=true\nfiles=\[.*\]\nmatrix=.*\ncount=3\ntotal=3\n$/)
+
+  write({ 'node_modules/vitest/node.mjs': 'export async function createVitest() { throw new Error("broken config") }', '.out': '' })
+  const broken = run(['tests', '-b', 'main', '--github-output', ...echo, 'run', '{files}'], { GITHUB_OUTPUT: output })
+  assert.equal(broken.status, 0, broken.stderr)
+  assert.equal(broken.stdout, '["run"]\n', 'the runner runs its whole suite')
+  assert.match(broken.stderr, /broken config\naffected: running everything/)
+  assert.match(readFileSync(output, 'utf8'), /^affected=\[\]\nany=true\n/)
+  assert.equal(run(['tests', '-b', 'main']).status, 2, 'without a command a broken runner is an error')
+})
+
+test('Windows commands start without a shell; .cmd shims get cmd.exe quoting', () => {
+  assert.equal(quoteCmdArgument('plain'), '^"plain^"')
+  assert.equal(quoteCmdArgument('a b&c'), '^"a^ b^&c^"')
+  assert.equal(quoteCmdArgument('say "hi"'), '^"say^ \\^"hi\\^"^"')
+  assert.equal(quoteCmdArgument('dir\\'), '^"dir\\\\^"', 'trailing backslashes double before the closing quote')
+  assert.equal(quoteCmdArgument('%PATH%'), '^"^%PATH^%^"')
+  assert.equal(quoteCmdArgument('|', true), '^^^"^^^|^^^"', 'shims escape twice')
+  const env = { PATH: ['C:\\bin', 'C:\\node'].join(';'), PATHEXT: '.EXE;.CMD' }
+  const files = new Set(['C:\\node/pnpm.CMD', 'C:\\bin/git.EXE', 'C:\\node/node_modules/.bin/vitest.cmd'].map(file => file.replace(/\//g, sep)))
+  const exists = (path: string) => files.has(path)
+  assert.deepEqual(spawnCommand('pnpm', ['a b', 'x&y'], 'linux', env, exists), { file: 'pnpm', args: ['a b', 'x&y'], windowsVerbatimArguments: false })
+  if (sep === '\\') {
+    assert.deepEqual(spawnCommand('git', ['a b'], 'win32', env, exists), { file: 'C:\\bin\\git.EXE', args: ['a b'], windowsVerbatimArguments: false })
+    const pnpm = spawnCommand('pnpm', ['a b', 'x&y'], 'win32', env, exists)
+    assert.equal(pnpm.file, 'cmd.exe')
+    assert.deepEqual(pnpm.args, ['/d', '/s', '/c', '"C:\\node\\pnpm.CMD ^"a^ b^" ^"x^&y^""'])
+    assert.equal(pnpm.windowsVerbatimArguments, true)
+  }
+  assert.equal(whichWindows('pnpm', { PATH: '' }, () => true), undefined, 'the working directory is not searched')
 })

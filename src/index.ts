@@ -10,7 +10,7 @@ export { compareShadow, shadowPlan, type ShadowPlan } from './shadow.ts'
 export { defineConfig, findConfig, loadConfig, parseConfig, type AffectedConfig, type Runner } from './config.ts'
 export { detectRunner, discoverTests, testEntries, type DiscoverOptions, type TestFile, type TestSuite } from './tests.ts'
 export { coverage, type ChangedCoverage, type ChangedFileCoverage, type CoverageCounter, type CoverageOptions, type CoverageReport, type CoverageTotals, type FileCoverage, type LineRange } from './coverage.ts'
-export { FORMATS, firstRoot, githubOutput, githubSummary, render, runnerArgs, selectedPaths, substitute, type Format } from './select.ts'
+export { FORMATS, entryRoots, firstRoot, githubOutput, githubSummary, render, runnerArgs, selectedPaths, substitute, type Format, type Roots } from './select.ts'
 
 export interface TraceEdge {
   readonly from: string
