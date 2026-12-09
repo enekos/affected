@@ -40,6 +40,52 @@ inputs:
   version:
     description: Version of @enekos/affected. Defaults to the version this action was released with.
     default: ''
+  mode:
+    description: >-
+      `select` runs `run` on the selection. `shadow` runs it on everything, records what the selection would
+      have run and compares that with the runner's JSON report in `results`. `order` runs the selection
+      first, then the rest, skipping nothing.
+    default: select
+  results:
+    description: >-
+      The JSON report the `run` command writes on a full run (Vitest `--reporter=json --outputFile=…`,
+      Jest `--json --outputFile=…`, Playwright `--reporter=json` with PLAYWRIGHT_JSON_OUTPUT_NAME). Needed
+      to compare a shadow or `full-on` run with the selection.
+    default: ''
+  full-on:
+    description: >-
+      Safety net: run everything, as `mode: shadow` does, on these events or branches, such as
+      `push, merge_group` or `main, release/*`. Branch names match runs that are not pull requests.
+    default: ''
+  ledger:
+    description: >-
+      File to append one JSON line per run to: the selection, its timings and, on a full run, the
+      failures it would have missed. The job summary shows trailing recall and minutes saved over it.
+      Persist it with `ledger-branch`, or with actions/cache.
+    default: ''
+  ledger-branch:
+    description: >-
+      Keep the ledger on this branch of origin (created as an orphan when missing; the checkout is not
+      touched). Needs `contents: write`. `ledger` names the file, default `affected-ledger.jsonl`.
+    default: ''
+  ledger-window:
+    description: Number of trailing full runs the ledger statistics cover.
+    default: '50'
+  comment:
+    description: >-
+      Keep a blast-radius comment on the pull request: hit tests with the shortest chain to the change,
+      uncertain tests with their reason, and in a full run the time the selection would have skipped.
+      Needs `pull-requests: write`.
+    default: 'false'
+  key:
+    description: Tells one comment from another on the same pull request.
+    default: default
+  token:
+    description: Token for the comment.
+    default: ${{ github.token }}
+  pull-request:
+    description: Pull request to comment on, when the event has none (a `workflow_run` workflow).
+    default: ''
 
 outputs:
   affected:
@@ -60,6 +106,21 @@ outputs:
   total:
     description: Number of entries checked.
     value: ${{ steps.affected.outputs.total }}
+  full:
+    description: '`true` when everything ran: `mode: shadow` or a `full-on` match.'
+    value: ${{ steps.affected.outputs.full }}
+  missed:
+    description: Failed tests the selection would have skipped, on a compared full run.
+    value: ${{ steps.affected.outputs.missed }}
+  saved-minutes:
+    description: Minutes the selection would have saved, on a compared full run.
+    value: ${{ steps.affected.outputs.saved-minutes }}
+  recall:
+    description: Trailing recall over the ledger, from 0 to 1, once a failure has been recorded.
+    value: ${{ steps.affected.outputs.recall }}
+  comment-url:
+    description: URL of the pull request comment, when one was written.
+    value: ${{ steps.affected.outputs.comment-url }}
 
 runs:
   using: composite
@@ -75,6 +136,16 @@ runs:
         INPUT_SUMMARY: ${{ inputs.summary }}
         INPUT_FETCH: ${{ inputs.fetch }}
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_RESULTS: ${{ inputs.results }}
+        INPUT_FULL_ON: ${{ inputs.full-on }}
+        INPUT_LEDGER: ${{ inputs.ledger }}
+        INPUT_LEDGER_BRANCH: ${{ inputs.ledger-branch }}
+        INPUT_LEDGER_WINDOW: ${{ inputs.ledger-window }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_PULL_REQUEST: ${{ inputs.pull-request }}
         EVENT_BEFORE: ${{ github.event.before }}
         EVENT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: bash "$GITHUB_ACTION_PATH/action/run.sh"

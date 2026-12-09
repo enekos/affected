@@ -60,17 +60,17 @@ minutes and missed 0 failures".
 - [x] **Links and repos** (0.3.0). Declared dependencies no import shows (generated code, virtual
       modules, templates named in strings, another repository's changes), checked against protobuf-es,
       SvelteKit, Vue, GraphQL codegen and tsup projects.
-- [ ] **Shadow by default in the Action.** `mode: shadow` runs the full suite, records what affected would
+- [x] **Shadow in the Action.** (Opt-in `mode: shadow`: the default stays `select`, so existing `@v0` workflows keep skipping.) `mode: shadow` runs the full suite, records what affected would
       have picked, and compares it with the runner's JSON report. Switching to `mode: select` is one line.
-- [ ] **PR comment: blast radius.** Hit entries, the shortest chain per entry, uncertain entries with
+- [x] **PR comment: blast radius.** Hit entries, the shortest chain per entry, uncertain entries with
       their reason, and in shadow mode the time that would have been skipped. Reviewers want this before
       CI does.
-- [ ] **Savings and safety ledger.** Append each shadow result to a JSON artifact or a branch file. The
+- [x] **Savings and safety ledger.** Append each shadow result to a JSON artifact or a branch file. The
       job summary shows trailing precision, recall and minutes saved. "0 misses over 50 runs" is the
       number that gets the flag flipped.
 - [x] **Reorder instead of skip.** `--order` runs hit tests first, closest chain first, then the rest. It
       cuts time to first failure and cannot miss anything. This is the mode for teams that won't skip yet.
-- [ ] **Safety-net presets.** Select on PRs, run everything on the merge queue and on `main`. When a later
+- [x] **Safety-net presets.** Select on PRs, run everything on the merge queue and on `main`. When a later
       full run fails a test the selection skipped, record the miss with its chain.
 - [ ] **Selection Bench.** A public, reproducible benchmark that replays real commits from popular OSS
       repos (date-fns, Vite, Zod, tRPC, Nano ID, …) and scores affected, `vitest --changed`,

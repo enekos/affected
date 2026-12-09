@@ -32,15 +32,30 @@ else
   cli=(npx --yes "@enekos/affected@$version")
 fi
 
+mode=${INPUT_MODE:-select}
+case $mode in
+  select | shadow | order) ;;
+  *) echo "affected: mode takes select, shadow or order, not '$mode'" >&2; exit 2 ;;
+esac
+
 args=()
 [ "$INPUT_ENTRIES" = tests ] && args+=(tests)
-args+=(--base "$base" --github-output)
-[ "$INPUT_SUMMARY" = true ] && args+=(--github-summary)
+args+=(--base "$base")
 split_words "$INPUT_ARGS"
 args+=(${words[@]+"${words[@]}"})
 
 split_words "$INPUT_RUN"
+
+# Shadow runs, safety-net presets, the ledger and the comment need more than one CLI call.
+if [ "$mode" = shadow ] || [ -n "${INPUT_FULL_ON:-}" ] || [ -n "${INPUT_LEDGER:-}" ] || [ -n "${INPUT_LEDGER_BRANCH:-}" ] || [ "${INPUT_COMMENT:-false}" = true ]; then
+  AFFECTED_ACTION_BASE=$base exec node "$GITHUB_ACTION_PATH/action/main.mjs" \
+    "${#cli[@]}" "${cli[@]}" "${#args[@]}" "${args[@]}" ${words[@]+"${words[@]}"}
+fi
+
+args+=(--github-output)
+[ "$INPUT_SUMMARY" = true ] && args+=(--github-summary)
 if [ "${#words[@]}" -gt 0 ]; then
+  [ "$mode" = order ] && args+=(--order)
   exec "${cli[@]}" "${args[@]}" -- "${words[@]}"
 fi
 exec "${cli[@]}" "${args[@]}"

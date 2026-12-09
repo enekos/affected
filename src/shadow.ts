@@ -50,6 +50,25 @@ interface Outcome {
   ran: boolean
   failed: boolean
   flaky?: boolean
+  /** Milliseconds the runner spent on it, when the report says. */
+  ms?: number
+}
+
+function finite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/** A Jest or Vitest suite's time: its start and end, else the sum of its assertions. */
+function suiteMs(suite: Record<string, unknown>): number | undefined {
+  const start = finite(suite.startTime)
+  const end = finite(suite.endTime)
+  if (start !== undefined && end !== undefined && end >= start && start > 0) return end - start
+  const perfStats = record(suite.perfStats) ? suite.perfStats : undefined
+  const runtime = finite(perfStats?.runtime)
+  if (runtime !== undefined) return runtime
+  if (!Array.isArray(suite.assertionResults)) return undefined
+  const times = suite.assertionResults.map(a => record(a) ? finite(a.duration) : undefined)
+  return times.length && times.every(t => t !== undefined) ? times.reduce((sum: number, t) => sum + (t ?? 0), 0) : undefined
 }
 
 function jestOutcomes(results: Record<string, unknown>, cwd: string): Outcome[] {
@@ -64,7 +83,8 @@ function jestOutcomes(results: Record<string, unknown>, cwd: string): Outcome[] 
     // Suite setup can fail before the runner collects individual assertions.
     const failed = suite.status === 'failed' || (Array.isArray(suite.assertionResults) &&
       suite.assertionResults.some(a => record(a) && a.status === 'failed'))
-    return { key: pathFrom(cwd, suite.name), ran: EXECUTED.includes(String(suite.status)), failed }
+    const ms = suiteMs(suite)
+    return { key: pathFrom(cwd, suite.name), ran: EXECUTED.includes(String(suite.status)), failed, ...(ms !== undefined && { ms }) }
   })
   if ((results.success === false || Number(results.numFailedTests) > 0 || Number(results.numFailedTestSuites) > 0) && !outcomes.some(o => o.failed)) {
     throw new Error('Runner reported a failure without identifying a failing suite')
@@ -89,11 +109,14 @@ function playwrightOutcomes(results: Record<string, unknown>): Outcome[] {
         }
         const key = '[' + test.projectName + '] › ' + specFile.split(sep).join('/')
         const previous = outcomes.get(key) ?? { key, ran: false, failed: false }
+        const ms = (Array.isArray(test.results) ? test.results : []).reduce((sum: number, result: unknown) =>
+          sum + (record(result) ? finite(result.duration) ?? 0 : 0), previous.ms ?? 0)
         outcomes.set(key, {
           key,
           ran: previous.ran || test.status !== 'skipped',
           failed: previous.failed || test.status === 'unexpected',
           ...((previous.flaky || test.status === 'flaky') && { flaky: true }),
+          ...(ms > 0 && { ms }),
         })
       }
     }
@@ -134,8 +157,16 @@ export function compareShadow(plan: unknown, results: unknown, cwd = process.cwd
   const failed = new Set(outcomes.filter(o => o.failed).map(o => o.key))
   const seen = new Set(outcomes.filter(o => o.ran).map(o => o.key))
   const flaky = outcomes.filter(o => o.flaky && !o.failed).map(o => o.key).sort()
+  // Time spent on suites, and on the ones the selection would have run: what skipping could save.
+  const timed = outcomes.filter(o => o.ran && o.ms !== undefined)
+  const durations = timed.length ? {
+    totalMs: Math.round(timed.reduce((sum, o) => sum + (o.ms ?? 0), 0)),
+    selectedMs: Math.round(timed.filter(o => selected.has(o.key)).reduce((sum, o) => sum + (o.ms ?? 0), 0)),
+    timedSuites: timed.length,
+  } : undefined
   return { candidates: candidates.size, selected: selected.size, executedSuites: seen.size, failed: [...failed].sort(),
     missed: [...failed].filter(key => !selected.has(key)).sort(),
     missingResults: [...candidates].filter(key => !seen.has(key)).sort(),
-    ...(flaky.length && { flaky }) }
+    ...(flaky.length && { flaky }),
+    ...(durations && { durations }) }
 }

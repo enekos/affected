@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- GitHub Action `mode: shadow`: runs the whole suite, records what the selection would have run and compares it with the runner's JSON report (`results`), warning on each failing test it would have skipped and estimating the minutes it would have saved. The default stays `mode: select`. `mode: order` runs the selection first, then the rest.
+- GitHub Action ledger: `ledger: <file>` appends one JSON line per run (selection, timings, caught failures with their chain, misses with the changed files); `ledger-branch` keeps it on an orphan branch of origin without touching the checkout. The job summary shows trailing recall, precision and minutes saved, led by "0 misses over N runs".
+- GitHub Action `full-on: main, merge_group`: run everything on those events or branches and select elsewhere; a miss on such a run lands in the ledger.
+- GitHub Action `comment: true`: a blast-radius comment on the pull request with each hit test's shortest chain, uncertain tests with their reason, and in a full run the time skipping would have saved. Only the token's own comment is updated. New outputs: `full`, `missed`, `saved-minutes`, `recall`, `comment-url`.
+- Shadow comparison reports `durations` (suite time in all and in the selected tests) from Jest, Vitest and Playwright JSON.
+- The coverage Action's comment, CLI and workflow-command helpers moved to `action/github.mjs`, shared by both Actions.
+
 - Selection Bench (`pnpm bench`): a corpus of tiny repositories, each with a change and the entries it must (and must not) select, replayed against the built binary in CI. A missed must-hit fails the run; known misses are marked and report when they start passing. Seeded with 43 cases, 17 of them from the 2026-12-09 audit's silent misses, all passing. See the Selection Bench guide; `bench/oss.md` describes replaying real commits.
 - Shadow comparison accepts Jest suites reported as `focused` (a suite with `.only` inside) and counts them as run, instead of failing with "Incomplete suite in runner JSON".
 - `affected tests` picks the runner the `test` script in `package.json` calls before looking at dependencies, so a Jest project that also lists Vitest no longer fails with "cannot find vitest".
