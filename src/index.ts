@@ -10,6 +10,8 @@ export { compareShadow, shadowPlan, type ShadowPlan } from './shadow.ts'
 export { defineConfig, findConfig, loadConfig, parseConfig, type AffectedConfig, type Runner } from './config.ts'
 export { detectRunner, discoverTests, testEntries, type DiscoverOptions, type TestFile, type TestSuite } from './tests.ts'
 export { coverage, type ChangedCoverage, type ChangedFileCoverage, type CoverageCounter, type CoverageOptions, type CoverageReport, type CoverageTotals, type FileCoverage, type LineRange } from './coverage.ts'
+export { APP_ENTRY, selectThroughApp, withApp } from './app.ts'
+export { blobsAt, diffBase, mergeObservations, parseObserved, type ObservedEdges } from './observed.ts'
 export { FORMATS, firstRoot, githubOutput, githubSummary, render, runnerArgs, selectedPaths, substitute, type Format } from './select.ts'
 
 export interface TraceEdge {
@@ -98,7 +100,7 @@ export interface Entry<Name extends string = string> {
   readonly reason?: string
   readonly revision?: string
   readonly traceSteps: readonly string[]
-  /** The changed files this entry reaches. */
+  /** Changed inputs that affect this entry, after runtime re-export filtering. */
   readonly hits: readonly string[]
   /** The shortest import chain from an entry root to a changed file. Empty when not hit. */
   readonly chain: readonly string[]

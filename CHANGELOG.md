@@ -11,6 +11,13 @@ All notable changes to this project are documented here. The format follows
 - `--shadow-out` combines with a command after `--`: it saves the selection and runs the command on everything, so a shadow run is one step.
 - `affected coverage` accepts `-b` for `--base`, like `affected` itself.
 - Globs in entry paths expand in the API and in `affected.config` (both CLIs), as they already did in `--entry`. A path that exists is still literal, so `app/[id]/page.tsx` stays itself.
+- Discover project-qualified Playwright specs and their setup dependencies, and execute the selection with `--test-list {test-list}`.
+- Runtime diffs narrow side-effect-free leaf changes through named and star re-exports on both revisions.
+- Playwright end-to-end specs are selected by any change to the app under test (`tests.app`; by default any changed file outside the test directories), since they load it through the browser and import graph alone reported them unaffected. Component-testing configs select through imports, with the template's `index.*` as a root and `index.html` as a global.
+- `@enekos/affected/playwright` exports `observe(test)`, a fixture that records the files each test's pages load (Chromium coverage through source maps, plus same-origin responses). `affected observations <dir>` merges the records with each file's blob, and `affected tests --observed <file>` narrows an app change to the specs that loaded it. Unobserved, new or since-changed files still select every spec.
+- `--compare-shadow` reads Playwright's JSON reporter for plans written by Playwright discovery, matching by project and file and listing flaky specs apart.
+- `--order` runs the hit tests first and the rest in a second run of the same command, so nothing is skipped and failures in the selection surface sooner; with `--format paths|names` it prints hits first, closest chain first.
+- `--format playwright` anchors each filter at a path separator, so `a.spec.ts` no longer also runs `xa.spec.ts`, and warns that glob entries have no app under test.
 
 ## [0.5.0] - 2026-12-03
 

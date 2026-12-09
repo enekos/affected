@@ -32,6 +32,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./playwright": {
+      "types": "./dist/playwright.d.ts",
+      "default": "./dist/playwright.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -71,6 +75,7 @@
   },
   "devDependencies": {
     "@napi-rs/cli": "3.11.1",
+    "@playwright/test": "1.65.1",
     "@types/node": "^24.19.4",
     "typescript": "7.0.2"
   },

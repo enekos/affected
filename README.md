@@ -56,13 +56,14 @@ changed file hits an entry when either graph reaches it, so imports a PR adds *o
     run: pnpm vitest run {files}
 ```
 
-The Action asks Vitest or Jest for the test files and their setup files, fetches the target branch on
+The Action asks Vitest, Jest or Playwright for the test files and their setup files, fetches the target branch on
 shallow checkouts, runs the command on the hit files, skips it when none is hit, and runs everything when
 the analysis is incomplete. It also writes a job summary with the import chain behind each hit.
 Outside GitHub Actions use the CLI:
 
 ```sh
 npx @enekos/affected tests -- vitest run {files}     # or: jest {files}
+npx @enekos/affected tests --runner playwright -- playwright test --test-list {test-list}
 npx @enekos/affected tests --format vitest           # runner arguments for the hit tests, or none
 ```
 
@@ -151,7 +152,7 @@ changed lines, the tests the change reaches and the changed lines no test ran:
 
 Use `--strict` to include entries with unresolved imports. Each diagnostic names the file and revision. npm (v2/v3), pnpm (v6/v9) and Yarn Berry lockfiles select entries that import a changed dependency, including transitive and peer updates. Yarn classic and Bun lockfiles, unknown lockfile versions, and changes to lockfile settings, overrides or patches select every entry.
 
-Use `--shadow-out selection.json` alongside a full test run, then `--compare-shadow selection.json --results vitest.json` to see which failing files the selector would have skipped. You can also supply observed parent–child edges from `@vercel/nft`. [Test selection guide](docs/guides/test-selection.md) · [Trace API](docs/reference/api.md)
+Use `--shadow-out selection.json` alongside a full test run, then `--compare-shadow selection.json --results vitest.json` to see which failing files the selector would have skipped (Playwright's `--reporter=json` too, matched by project and file). `--order` runs the hit tests first and the rest after, so nothing is skipped; for Playwright end-to-end specs, `--observed` narrows an app change to the specs that loaded it in a recorded full run. You can also supply observed parent–child edges from `@vercel/nft`. [Test selection guide](docs/guides/test-selection.md) · [Trace API](docs/reference/api.md)
 
 ## What counts as an edge
 

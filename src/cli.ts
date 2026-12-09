@@ -1,17 +1,24 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { affected, compareShadow, detectBase, expandGlobs, isGlob, shadowPlan, type Affected, type EntryInput, type EntryPaths, type TraceEdge } from './index.ts'
 import { coverageCli } from './coverage.ts'
 import { loadConfig, type AffectedConfig, type Runner } from './config.ts'
-import { discoverTests, testEntries } from './tests.ts'
+import { detectRunner, discoverTests, testEntries } from './tests.ts'
+import { APP_ENTRY, selectThroughApp, withApp } from './app.ts'
+import { blobsAt, diffBase, mergeObservations, parseObserved } from './observed.ts'
 import { FORMATS, firstRoot, githubOutput, githubSummary, render, selectedPaths, substitute, type Format } from './select.ts'
 
 const usage = `Usage:
   affected [options]                  Which entries does the diff reach?
-  affected tests [options]            Which test files does it reach? Vitest or Jest lists them.
+  affected tests [options]            Which test files does it reach? The project’s runner lists them.
+  affected observations <dir> [--out <file>]
+                                      Merge what the @enekos/affected/playwright fixture recorded
+                                      into observed edges for --observed
   affected [tests] [options] -- <command…>
                                       Run <command> with the selection: {files} and {names}
                                       expand to it, and the files go last without either. An
@@ -26,7 +33,8 @@ Entries:
   --entry, -e <glob>          One entry per matching file, named by its path; repeat for several
   --config <file>             Read entries and defaults (default: affected.config.{ts,mts,js,mjs,json})
   --no-config                 Ignore affected.config.*
-  --runner <vitest|jest>      With tests: the runner to ask (default: the one the test script runs)
+  --runner <vitest|jest|playwright>      With tests: the runner to ask (default: the one the test script runs)
+  With Playwright, --names emits project-qualified lines. Use --test-list {test-list} after --.
   --runner-config <file>      With tests: the runner's config file
 
 Diff:
@@ -39,6 +47,7 @@ Diff:
   --strict                    Select entries with incomplete analysis (default with tests and commands)
   --no-strict                 Do not select entries with incomplete analysis
   --trace <file>              Read traced edges [{from,to,revision?}] from JSON
+  --observed <file>           With Playwright tests: narrow app changes to the specs that loaded them
 
 Output:
   --graph mermaid             Print a fenced PR impact diagram (also included with --github-summary)
@@ -50,7 +59,10 @@ Output:
   --exit-code                 Exit 0 when an entry is hit, 1 when none is
   --shadow-out <file>         Save the proposed test selection for comparison with a full run;
                               with a command after --, run it on everything
-  --compare-shadow <file> --results <file>   Compare a plan with full Vitest/Jest JSON results
+  --compare-shadow <file> --results <file>   Compare a plan with full Vitest, Jest or Playwright JSON results
+  --order                     With a command: run the hit tests first, then the rest in a second
+                              run. Nothing is skipped; failures in the selection surface sooner.
+                              With --format paths or names: hit entries first, closest first, then the rest
   --help, -h                  Show this help`
 
 class UsageError extends Error {}
@@ -111,13 +123,48 @@ function append(variable: 'GITHUB_OUTPUT' | 'GITHUB_STEP_SUMMARY', text: string)
   appendFileSync(file, text)
 }
 
-function exec(command: readonly string[]): never {
+function spawn(command: readonly string[], testList?: readonly string[]): number {
   const [program, ...args] = command
   if (!program) fail('missing command after --')
   // Windows resolves pnpm, npx and friends to .cmd shims, which only a shell can start.
-  const child = spawnSync(program, args, { stdio: 'inherit', shell: process.platform === 'win32' })
-  if (child.error) throw child.error
-  process.exit(child.status ?? 1)
+  const directory = testList && mkdtempSync(join(tmpdir(), 'affected-run-'))
+  try {
+    let argv = args
+    if (directory && testList) {
+      const path = join(directory, 'tests.txt')
+      writeFileSync(path, testList.join('\n') + '\n')
+      argv = args.map(arg => arg === '{test-list}' ? path : arg)
+    }
+    const child = spawnSync(program, argv, { stdio: 'inherit', shell: process.platform === 'win32' })
+    if (child.error) throw child.error
+    return child.status ?? 1
+  } finally {
+    if (directory) rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+function exec(command: readonly string[], testList?: readonly string[]): never {
+  process.exit(spawn(command, testList))
+}
+
+function pathsOf(names: readonly string[], entries: Record<string, EntryInput>): string[] {
+  return [...new Set(names.map(name => firstRoot(entries[name] as EntryInput)).filter(path => path !== undefined))]
+}
+
+/** Hit entries first, the shortest chain first, then the rest in declaration order. */
+function ordered(result: Affected): { first: string[]; rest: string[] } {
+  const first = result.entries.filter(entry => entry.hit).sort((a, b) => (a.chain.length || Infinity) - (b.chain.length || Infinity)).map(entry => entry.name)
+  return { first, rest: result.entries.filter(entry => !entry.hit).map(entry => entry.name) }
+}
+
+let suiteResult = (result: Affected) => result
+
+function observations(args: string[]) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { out: { type: 'string', short: 'o' } } })
+  if (positionals.length !== 1) fail('expected affected observations <dir> [--out <file>]')
+  const edges = JSON.stringify(mergeObservations(positionals[0] as string)) + '\n'
+  if (values.out) writeAtomic(values.out, edges)
+  else process.stdout.write(edges)
 }
 
 async function main(argv: string[]) {
@@ -125,6 +172,7 @@ async function main(argv: string[]) {
     process.exitCode = coverageCli(argv.slice(1), detectBase())
     return
   }
+  if (argv[0] === 'observations') return observations(argv.slice(1))
   const separator = argv.indexOf('--')
   const command = separator === -1 ? undefined : argv.slice(separator + 1)
   const args = separator === -1 ? argv : argv.slice(0, separator)
@@ -146,6 +194,7 @@ async function main(argv: string[]) {
       strict: { type: 'boolean' },
       'no-strict': { type: 'boolean' },
       trace: { type: 'string' },
+      observed: { type: 'string' },
       'shadow-out': { type: 'string' },
       'compare-shadow': { type: 'string' },
       results: { type: 'string' },
@@ -158,6 +207,7 @@ async function main(argv: string[]) {
       'github-output': { type: 'boolean' },
       'github-summary': { type: 'boolean' },
       'exit-code': { type: 'boolean' },
+      order: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -180,22 +230,42 @@ async function main(argv: string[]) {
   }
   if (values['shadow-out'] && (values['exit-code'] || values['github-output'])) fail('--shadow-out cannot gate a full run')
   if (command && (values['exit-code'] || values.format || values.json || values.names)) fail('a command after -- cannot be combined with output flags')
+  if (values.order && !command && !['paths', 'names'].includes(values.format ?? (values.names ? 'names' : ''))) fail('--order needs a command after --, or --format paths or names')
+  if (values.order && values['shadow-out']) fail('--order runs everything; use --shadow-out with the full run instead')
 
   const format = (values.format ?? (values.json ? 'json' : values.names ? 'names' : 'text')) as Format
   if (!FORMATS.includes(format)) fail(`unknown --format "${values.format}"`)
   const runner = values.runner
-  if (runner !== undefined && runner !== 'vitest' && runner !== 'jest') fail(`unknown --runner "${runner}"`)
+  if (runner !== undefined && runner !== 'vitest' && runner !== 'jest' && runner !== 'playwright') fail(`unknown --runner "${runner}"`)
 
   const config: AffectedConfig = values['no-config'] ? {} : (await loadConfig(process.cwd(), values.config))?.config ?? {}
 
+  const changed = values.changed?.flatMap(file =>
+    file === '-' ? readFileSync(0, 'utf8').split(/\r?\n/).filter(Boolean) : [file],
+  )
+  const base = values.base ?? config.base ?? (changed ? undefined : 'auto')
   let entries: Record<string, EntryInput>
   const globals = [...(config.globals ?? []), ...(values.global ?? [])]
+  let suite: Awaited<ReturnType<typeof discoverTests>> | undefined
   if (tests) {
     if (values.entry) fail('tests finds its own entries; drop --entry')
-    const chosen: Runner | undefined = runner ?? config.tests?.runner
+    const chosen: Runner = runner ?? config.tests?.runner ?? detectRunner()
     const runnerConfig = values['runner-config'] ?? config.tests?.config
-    const suite = await discoverTests({ ...(chosen && { runner: chosen }), ...(runnerConfig && { config: runnerConfig }) })
-    entries = testEntries(suite)
+    try {
+      suite = await discoverTests({
+        runner: chosen, ...(runnerConfig && { config: runnerConfig }),
+        ...(base && { base: base === 'auto' ? detectBase() : base }),
+        ...(changed && { changed }), uncommitted: !values.committed,
+      })
+    } catch (error) {
+      if (!command || chosen !== 'playwright') throw error
+      const listArg = command.indexOf('{test-list}')
+      if (listArg >= 0 && command[listArg - 1] !== '--test-list') throw error
+      const full = listArg < 0 ? command : [...command.slice(0, listArg - 1), ...command.slice(listArg + 1)]
+      console.error(`affected: ${error instanceof Error ? error.message : String(error)}\naffected: running everything`)
+      exec(substitute(full, undefined, undefined))
+    }
+    entries = withApp(testEntries(suite), suite, config.tests?.app)
     globals.push(...suite.globals)
   } else {
     // A flag entry replaces the config entry of the same name; config and binary CLI agree on this.
@@ -203,6 +273,18 @@ async function main(argv: string[]) {
   }
   if (!Object.keys(entries).length) fail('pass at least one --entry, or add entries to affected.config')
 
+  if (values.observed && !suite?.e2e) fail('--observed needs Playwright end-to-end discovery: affected tests --runner playwright')
+  if (suite) {
+    const discovered = suite
+    const observed = values.observed ? parseObserved(json(values.observed)) : undefined
+    suiteResult = result => selectThroughApp(result, discovered, observed ? {
+      observed, baseBlobs: blobsAt(diffBase(base === 'auto' ? detectBase() : base), result.changed),
+    } : {})
+  }
+  const wantsList = command?.includes('{test-list}')
+  if (wantsList && (suite?.runner !== 'playwright' || command?.some(arg => arg === '{files}' || arg === '{names}'))) {
+    fail('{test-list} requires Playwright discovery and cannot be mixed with {files} or {names}')
+  }
   const inputs: Record<string, string[]> = Object.create(null)
   for (const spec of values.input ?? []) {
     const [name, glob] = pair(spec, '--input')
@@ -221,15 +303,11 @@ async function main(argv: string[]) {
     ? substitute(cmd, undefined, undefined)
     : substitute(cmd, [...new Set(Object.values(entries).map(firstRoot).filter(path => path !== undefined))], Object.keys(entries))
 
-  const changed = values.changed?.flatMap(file =>
-    file === '-' ? readFileSync(0, 'utf8').split(/\r?\n/).filter(Boolean) : [file],
-  )
-  const base = values.base ?? config.base ?? (changed ? undefined : 'auto')
   const strict = values['no-strict'] ? false : Boolean(values.strict || config.strict || tests || command)
 
   let result: Affected
   try {
-    result = affected({
+    result = suiteResult(affected({
       entries,
       ...(base && { base }),
       ...(changed && { changed }),
@@ -237,18 +315,19 @@ async function main(argv: string[]) {
       ...(config.links && { links: config.links }),
       ...(config.repos && { repos: config.repos }),
       uncommitted: !values.committed,
-      types: values['no-types'] ? false : config.types ?? true,
+      types: values['no-types'] ? false : values.types ?? config.types ?? (suite?.runner !== 'playwright'),
       ...(values.graph && { graph: 'mermaid' }),
       ...(strict && { strict: true }),
       ...(values.trace && { trace: traceEdges(values.trace) }),
-    })
+    }))
   } catch (error) {
     if (!command) throw error
     console.error(`affected: ${error instanceof Error ? error.message : String(error)}\naffected: running everything`)
+    if (wantsList) exec(command, Object.keys(entries).filter(name => name !== APP_ENTRY))
     exec(everything(command))
   }
 
-  if (values['shadow-out']) writeAtomic(values['shadow-out'], JSON.stringify(shadowPlan(result, entries)) + '\n')
+  if (values['shadow-out']) writeAtomic(values['shadow-out'], JSON.stringify(shadowPlan(result, entries, process.cwd(), suite ? { runner: suite.runner } : {})) + '\n')
   if (values['github-output']) append('GITHUB_OUTPUT', githubOutput(result, entries))
   if (values['github-summary']) append('GITHUB_STEP_SUMMARY', githubSummary(result, base === 'auto' ? detectBase() : base))
 
@@ -256,7 +335,20 @@ async function main(argv: string[]) {
 
   if (command && values['shadow-out']) {
     console.error(`affected: ${result.hit.length} of ${result.entries.length} entries affected; shadow run, running everything`)
+    if (wantsList) exec(command, Object.keys(entries).filter(name => name !== APP_ENTRY))
     exec(everything(command))
+  }
+
+  if (command && values.order) {
+    const { first, rest } = ordered(result)
+    if (!first.length || !rest.length) {
+      console.error(`affected: ${first.length} of ${result.entries.length} entries affected; running everything once`)
+      exec(wantsList ? command : everything(command), wantsList ? Object.keys(entries).filter(name => name !== APP_ENTRY) : undefined)
+    }
+    console.error(`affected: running the ${first.length} affected first, then the other ${rest.length}`)
+    const status = wantsList ? spawn(command, first) : spawn(substitute(command, pathsOf(first, entries), first))
+    const after = wantsList ? spawn(command, rest) : spawn(substitute(command, pathsOf(rest, entries), rest))
+    process.exit(status || after)
   }
 
   if (command) {
@@ -267,9 +359,27 @@ async function main(argv: string[]) {
       return
     }
     console.error(`affected: ${hit} of ${total} entries affected`)
+    if (wantsList) exec(command, result.hit)
     exec(hit === total ? everything(command) : substitute(command, selectedPaths(result, entries), result.hit))
   }
 
+  if (format === 'playwright' && suite?.runner === 'playwright') {
+    const paths = new Set(selectedPaths(result, entries))
+    if (suite.files.some(file => paths.has(file.path) && !result.has(file.name ?? file.path))) {
+      fail('This selection differs by project. Use --names for a Playwright --test-list file.')
+    }
+  }
+  if (format === 'playwright' && !suite) {
+    console.error('affected: Playwright specs load the app through the browser, not through imports, so an app change reaches none of these entries.\n' +
+      'affected: use `affected tests --runner playwright`, or add the app with --global/--input.')
+  }
+  if (values.order) {
+    const { first, rest } = ordered(result)
+    const names = [...first, ...rest]
+    console.log((format === 'names' ? names : pathsOf(names, entries)).join('\n'))
+    if (values['exit-code']) process.exitCode = result.any ? 0 : 1
+    return
+  }
   const text = result.mermaid ?? render(result, entries, format, tests)
   if (text) console.log(text)
   if (values['exit-code']) process.exitCode = result.any ? 0 : 1

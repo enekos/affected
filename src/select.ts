@@ -30,8 +30,9 @@ export function runnerArgs(format: 'vitest' | 'jest' | 'playwright', paths: read
     case 'jest':
       return ['--passWithNoTests', '--runTestsByPath', ...(paths.length ? paths : [NO_TESTS])]
     case 'playwright':
-      // Playwright filters are regular expressions over the file path.
-      return ['--pass-with-no-tests', ...(paths.length ? paths.map(path => `${escapeRegExp(path)}$`) : [NO_TESTS])]
+      // Playwright filters are regular expressions over the absolute file path: anchor both ends of
+      // the relative path at a separator so `a.spec.ts` does not also match `xa.spec.ts`.
+      return ['--pass-with-no-tests', ...(paths.length ? paths.map(path => `(^|[\\\\/])${path.split('/').map(escapeRegExp).join('[\\\\/]')}$`) : [NO_TESTS])]
   }
 }
 
