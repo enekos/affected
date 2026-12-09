@@ -13,10 +13,14 @@ affected [tests] [options] -- <command…>   run <command> with the selection
 affected coverage [reports…] [options] [-- <command…>]   measure coverage; see below
 ```
 
-After `--`, `{files}` expands to the first root of each hit entry (the test file with `tests`) and
-`{names}` to the hit names; without either, the files go last. An empty selection skips the command and
-exits 0. When every entry is hit, `tests` runs the command without file arguments. When the analysis
-fails, the command runs on everything. Its exit code becomes affected's.
+After `--`, `{files}` expands to every root of each hit entry (only the test file with `tests`) and
+`{names}` to the hit names; without either, the files go last. An argument that holds a placeholder
+among other text, such as `--include={files}`, repeats once per item. An empty selection skips the
+command and exits 0. When every entry is hit, `tests` runs the command without file arguments. When the
+analysis fails, or with `tests` the runner cannot list its test files, the command runs on everything
+and `--github-output` still writes outputs, with `any=true`. Its exit code becomes affected's. The
+command starts without a shell, on Windows too: `pnpm` finds `pnpm.cmd`, and its arguments are quoted
+for cmd.exe.
 
 | Flag | |
 |---|---|
@@ -27,22 +31,23 @@ fails, the command runs on everything. Its exit code becomes affected's.
 | `-b, --base <ref>` | Compare against the fork point of `<ref>`. Defaults to `auto`, the CI target branch, unless `--changed` is given. |
 | `-c, --changed <file>` | A changed file; repeat, or `-` to read lines from stdin. |
 | `--committed` | With `--base`, ignore uncommitted and untracked files. |
-| `--no-types` | Do not follow `import type`. |
+| `--no-types` / `--types` | Do not follow `import type`, or do although the config says `types: false`. The last one wins. |
 | `-g, --global <glob>` | A changed file matching `<glob>` hits every entry. |
 | `-i, --input <name>=<glob>` | A changed file matching `<glob>` hits entry `<name>`. |
-| `--strict` / `--no-strict` | Select entries with unresolved dependencies on a nonempty diff. On by default with `tests` and with a command. |
+| `--strict` / `--no-strict` | Select entries with unresolved dependencies on a nonempty diff. On by default with `tests`, with a command and with `--format paths\|vitest\|jest\|playwright`, so what runs is what a command would run. `--no-strict` turns it off. |
 | `--config <file>` | Read entries, globals and defaults. Defaults to `affected.config.{ts,mts,js,mjs,json}` in the working directory (JSON only in the standalone binary). |
 | `--no-config` | Ignore the config file. |
 | `--trace <file>` | Load a JSON array of dependency edges with `from`, `to` and optional `revision` (`head` or `base`). Paths are relative to the working directory. |
 | `--shadow-out <file>` | Save the proposed test selection. Use the test file as the first root of each entry. With a command after `--`, run it on everything: a shadow run. |
 | `--compare-shadow <plan> --results <runner.json>` | Compare against a full Vitest or Jest JSON report. Exit 1 for missed failures or missing candidate results, 2 for invalid input, and 0 for agreement. |
-| `-f, --format <format>` | `text`, `json`, `names`, `paths` (first root of each hit entry), or `vitest`, `jest`, `playwright`: runner arguments, one per line, that run exactly the hit files or nothing. |
+| `-f, --format <format>` | `text`, `json`, `names`, `paths` (every root of each hit entry; the test file with `tests`), or `vitest`, `jest`, `playwright`: runner arguments, one per line, that run exactly the hit files or nothing. |
+| `-z, --null` | With `names`, `paths` or a runner format: end each item with NUL, not a newline, for `xargs -0` and paths with spaces. |
 | `--json`, `--names` | Short for `--format json` and `--format names`. |
-| `--github-output` | Append `affected` (JSON array of hit names), `any`, `files`, `matrix` (`{"entry": [...]}`), `count` and `total` to `$GITHUB_OUTPUT`. |
+| `--github-output` | Append `affected` (JSON array of hit names), `any`, `files` (as `{files}`), `matrix` (`{"entry": [...]}`), `count` and `total` to `$GITHUB_OUTPUT`. An unset `$GITHUB_OUTPUT` fails before anything is printed. |
 | `--github-summary` | Append a Markdown table of hits and their chains to `$GITHUB_STEP_SUMMARY`. |
 | `--exit-code` | Exit `0` when an entry is hit, `1` when none is. |
 | `-h, --help` | Help. |
-| `-V, --version` | Version (standalone binary only). |
+| `-V, --version` | Version. |
 
 Errors always exit `2`.
 
@@ -122,13 +127,19 @@ git diff --name-only HEAD~3 | npx affected -e jobs=packages/jobs/tsconfig.json -
 
 # Feed another tool
 npx affected -e a=apps/a/tsconfig.json -e b=apps/b/tsconfig.json -b auto --names | xargs -I{} pnpm --filter {} build
+
+# Paths with spaces
+npx affected -e 'test/**/*.test.ts' -b auto -f paths -z | xargs -0 node --test
 ```
 
 ## Install without Node
 
-The standalone `affected` binary has the same flags, output and exit codes as `npx affected`, minus
-`--shadow-out` and `--compare-shadow`, which stay in the Node CLI. Use it on Bun, Deno or CI images
-without Node.
+The standalone `affected` binary has the same flags, output and exit codes as `npx affected`, commands
+after `--` included, except for what needs Node: `affected tests` (it asks Vitest or Jest), `--runner`,
+`--runner-config`, `--shadow-out`, `--compare-shadow`, and config files other than
+`affected.config.json` (it says so when it finds only `affected.config.ts` or `.js`). Use it on Bun, Deno
+or CI images without Node, with glob entries in place of `tests`:
+`affected -e 'src/**/*.test.ts' -b auto -- bun test {files}`.
 
 Each [GitHub release](https://github.com/enekos/affected/releases) has `affected-<target>.tar.gz`
 (`.zip` on Windows) with a `.sha256` next to it, for `x86_64-unknown-linux-musl` and

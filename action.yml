@@ -8,7 +8,7 @@ branding:
 inputs:
   run:
     description: >-
-      Command to run with the selection, split into words like a shell would: '…', "…" and \ quote,
+      Command to run with the selection, split into words like a shell would: '…' and "…" quote, \ escapes,
       newlines separate words like spaces, and nothing is expanded. `{files}` expands to the hit test
       files and `{names}` to the hit entry names; without either the files go last. An empty
       selection skips it, and a failed analysis runs it on everything. Leave empty to only set outputs.

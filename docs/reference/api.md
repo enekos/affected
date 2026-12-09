@@ -149,10 +149,12 @@ const files = selectedPaths(result, entries)
 |---|---|
 | `defineConfig(config)` | Types an `affected.config.ts`; entry names stay literal. |
 | `loadConfig(cwd?, file?)` | Loads `file` or the `affected.config.*` in `cwd`: `{ path, config }` or `undefined`. |
-| `selectedPaths(result, entries)` | The first root of each hit entry. |
+| `selectedPaths(result, entries, roots?)` | The first root of each hit entry, or every root with `'all'`, as the CLI's `{files}` without `tests`. |
 | `runnerArgs('vitest' \| 'jest' \| 'playwright', paths)` | Arguments that run exactly `paths`, or nothing when it is empty. |
 | `render(result, entries, format)` | The CLI's `--format` output. |
-| `githubOutput(result, entries)` / `githubSummary(result, base?)` | The CLI's `$GITHUB_OUTPUT` lines and job summary. |
+| `githubOutput(result, entries, roots?)` / `githubSummary(result, base?)` | The CLI's `$GITHUB_OUTPUT` lines and job summary. |
+| `substitute(command, files, names)` | A command with `{files}` and `{names}` expanded, as the CLI runs it. |
+| `entryRoots(entry)` | Every root of an entry. |
 
 ## Errors
 

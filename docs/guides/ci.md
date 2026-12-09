@@ -30,14 +30,19 @@ jobs:
 
 | Input | Default | |
 |---|---|---|
-| `run` | | Command to run with the selection, split on whitespace. `{files}` expands to the hit test files and `{names}` to the hit entries; without either the files go last. Skipped when nothing is hit; run on everything when the analysis fails. Empty: only set outputs. |
+| `run` | | Command to run with the selection. `{files}` expands to the hit test files and `{names}` to the hit entries; without either the files go last. Skipped when nothing is hit; run on everything when the analysis fails. Empty: only set outputs. |
 | `entries` | `tests` | `tests` asks Vitest or Jest for the test files. `config` uses `affected.config.*` or `-e` flags in `args`. |
-| `args` | | Extra CLI flags, such as `--runner jest`, `-g '.github/**'` or `-e api=apps/api/tsconfig.json`. |
-| `base` | `auto` | The pull request's target branch; on a push, the commit before it. |
+| `args` | | Extra CLI flags, such as `--runner jest`, `-g '.github/**'` or `-e "my app=apps/my app/tsconfig.json"`. |
+| `base` | `auto` | The pull request's target branch; on a push, the commit before it, or the default branch when the push creates the branch. A branch name such as `main` is fetched and compared as `origin/main`. |
 | `working-directory` | `.` | Where to run. |
 | `summary` | `true` | Write a job summary with the chain behind each hit. |
-| `fetch` | `true` | On a shallow checkout, fetch the base branch and deepen until the fork point. |
+| `fetch` | `true` | Fetch the base branch into `origin/<branch>` when the checkout lacks it, and on a shallow checkout deepen until the fork point. |
 | `version` | the Action's | `@enekos/affected` version to run. |
+
+`run` and `args` split into words the way a shell does, without running one: `'…'` and `"…"` quote,
+`\` outside quotes escapes the next character, and spaces and newlines separate words, so a folded or multi-line value
+is one command. Nothing is expanded: `$VAR`, globs and `$(…)` reach the CLI as written. Use
+workflow expressions for values from the workflow. An unbalanced quote fails the step.
 
 Outputs: `affected` (JSON array of hit entries), `any`, `files` (JSON array of hit test files),
 `matrix` (`{"entry": [...]}`), `count` and `total`. The Action needs Node on the runner and the

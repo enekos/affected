@@ -11,6 +11,15 @@ All notable changes to this project are documented here. The format follows
 - `--shadow-out` combines with a command after `--`: it saves the selection and runs the command on everything, so a shadow run is one step.
 - `affected coverage` accepts `-b` for `--base`, like `affected` itself.
 - Globs in entry paths expand in the API and in `affected.config` (both CLIs), as they already did in `--entry`. A path that exists is still literal, so `app/[id]/page.tsx` stays itself.
+- GitHub Action: `run` and `args` split into words like a shell, without running one: quotes and backslashes group words, newlines separate them, and nothing is expanded. Before, quotes reached the CLI as literal characters and every line after the first was dropped.
+- GitHub Action: a `base` branch name, or `AFFECTED_BASE`, is fetched into `origin/<branch>` on a shallow checkout and passed on as `origin/<branch>`, so `base: main` works. A push that creates a branch compares with the default branch instead of the `origin/HEAD` that actions/checkout never creates.
+- `--format paths|vitest|jest|playwright` select entries with incomplete analysis by default, as a command after `--` does; `--no-strict` opts out.
+- `-z`/`--null` ends each item of `names`, `paths` and the runner formats with NUL, for `xargs -0` and paths with spaces. The test-selection guide's `$(…)` recipe, which split such paths, now uses it.
+- `{files}`, `--format paths` and the `files` output hold every root of a hit entry, not only the first; `affected tests` still passes only the test file. An argument such as `--include={files}` repeats once per file.
+- On Windows a command after `--` starts without a shell: `.cmd` shims such as `pnpm` run through cmd.exe with every argument quoted, so arguments are no longer split or interpreted.
+- A failed analysis under a command still writes `$GITHUB_OUTPUT` (`any=true`, every entry). With `tests`, a runner that cannot list its test files runs the command on the full suite instead of exiting 2.
+- `--types` overrides `types: false` in the config; the Node CLI prints its version with `-V`; `affected … --` without a command is an error; a missing `$GITHUB_OUTPUT` or `$GITHUB_STEP_SUMMARY` fails with one line before anything is printed.
+- The standalone binary gains `--format`, `-z`, `--no-strict`, `--no-config`, `--github-summary` and a command after `--`. `affected tests` and `affected.config.ts` say they need the Node CLI.
 
 ## [0.5.0] - 2026-12-03
 

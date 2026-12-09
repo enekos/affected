@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # Splits $1 into the array `words` the way a shell quotes words: whitespace and newlines separate
-# them, '…' and "…" group them, and \ escapes the next character. Nothing is expanded or run: no
+# them, '…' and "…" group them, and \ outside quotes escapes the next character. Nothing is run: no
 # variables, globs, command substitution or redirection. xargs splits; each word comes back
 # NUL-terminated with an `x` prefix, so an empty quoted word survives.
 split_words() {
