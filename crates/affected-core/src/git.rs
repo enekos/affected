@@ -51,8 +51,13 @@ impl Git {
         Ok(output.stdout)
     }
 
-    fn lines(bytes: &[u8]) -> impl Iterator<Item = &str> {
-        bytes.split(|byte| *byte == 0).filter(|part| !part.is_empty()).filter_map(|part| std::str::from_utf8(part).ok())
+    fn records(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+        bytes.split(|byte| *byte == 0).filter(|part| !part.is_empty())
+    }
+
+    /// The NUL-separated paths git prints, each joined to the repository root.
+    fn paths(&self, bytes: &[u8]) -> Result<Vec<PathBuf>, Error> {
+        Self::records(bytes).map(|record| path_of(record).map(|path| self.root.join(path))).collect()
     }
 
     /// The commit both `base` and `HEAD` descend from: the point a branch forked.
@@ -97,10 +102,12 @@ impl Git {
         let mut changed: Vec<PathBuf> = if uncommitted {
             let diff = self.run(&["diff", "--name-only", "--no-renames", "-z", commit, "--"])?;
             let untracked = self.run(&["ls-files", "-z", "--others", "--exclude-standard"])?;
-            Self::lines(&diff).chain(Self::lines(&untracked)).map(|line| self.root.join(line)).collect()
+            let mut changed = self.paths(&diff)?;
+            changed.extend(self.paths(&untracked)?);
+            changed
         } else {
             let diff = self.run(&["diff", "--name-only", "--no-renames", "-z", commit, "HEAD", "--"])?;
-            Self::lines(&diff).map(|line| self.root.join(line)).collect()
+            self.paths(&diff)?
         };
         changed.sort();
         changed.dedup();
@@ -121,7 +128,7 @@ impl Git {
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
             });
         }
-        let mut files: Vec<PathBuf> = Self::lines(&output.stdout).map(|line| self.root.join(line)).collect();
+        let mut files = self.paths(&output.stdout)?;
         files.sort();
         files.dedup();
         Ok(files)
@@ -131,8 +138,11 @@ impl Git {
     pub(crate) fn ls_tree(&self, revision: &str) -> Result<Vec<TreeBlob>, Error> {
         let output = self.run(&["ls-tree", "-r", "-z", "--full-tree", revision])?;
         let mut blobs = Vec::new();
-        for line in Self::lines(&output) {
-            let Some((meta, path)) = line.split_once('\t') else { continue };
+        for record in Self::records(&output) {
+            let Some(tab) = record.iter().position(|byte| *byte == b'\t') else { continue };
+            let (Some(meta), Some(path)) = (record.get(..tab), record.get(tab + 1..)) else { continue };
+            let Ok(meta) = std::str::from_utf8(meta) else { continue };
+            let path = path_of(path)?;
             let mut fields = meta.split(' ');
             let (Some(mode), Some(kind), Some(object)) = (fields.next(), fields.next(), fields.next()) else {
                 continue;
@@ -149,6 +159,23 @@ impl Git {
         let workers = rayon::current_num_threads().max(1);
         CatFile { root: self.root.clone(), pipes: (0..workers).map(|_| Mutex::new(None)).collect() }
     }
+}
+
+/// A path as git prints it with `-z`: its raw bytes, which on Unix are the path itself, so a
+/// name that is not UTF-8 stays in the diff. Elsewhere git prints UTF-8; anything else fails
+/// the analysis rather than dropping a changed file.
+#[cfg(unix)]
+fn path_of(bytes: &[u8]) -> Result<&Path, Error> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(Path::new(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+#[cfg(not(unix))]
+fn path_of(bytes: &[u8]) -> Result<&Path, Error> {
+    std::str::from_utf8(bytes).map(Path::new).map_err(|_| Error::Git {
+        command: "diff".to_owned(),
+        stderr: format!("path is not UTF-8: {}", String::from_utf8_lossy(bytes)),
+    })
 }
 
 impl Pipe {
@@ -215,5 +242,19 @@ impl CatFile {
         let mut newline = [0; 1];
         pipe.stdout.read_exact(&mut newline)?;
         Ok(contents)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_that_are_not_utf8_are_kept() -> Result<(), Error> {
+        let git = Git { root: PathBuf::from("/repo") };
+        let paths = git.paths(b"a.ts\0caf\xe9.ts\0")?;
+        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.last().map(|path| path.as_os_str().len()), Some("/repo/caf_.ts".len()));
+        Ok(())
     }
 }
