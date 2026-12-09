@@ -199,8 +199,9 @@ fn shortfalls(report: &Report, minimums: [Option<f64>; 4]) -> Vec<String> {
         .iter()
         .filter_map(|(name, counter, minimum)| {
             // Nothing to cover falls short of nothing.
-            let (percent, minimum) = ((*counter)?.percent()?, (*minimum)?);
-            (percent < minimum).then(|| format!("{name} {percent:.1}% is under the minimum {minimum}%"))
+            let (counter, minimum) = ((*counter)?, (*minimum)?);
+            (counter.percent()? < minimum)
+                .then(|| format!("{name} {} is under the minimum {minimum}%", crate::report::percent(counter)))
         })
         .collect()
 }
@@ -315,8 +316,27 @@ pub fn main(arguments: impl IntoIterator<Item = OsString>, env: &Env<'_>) -> Out
 mod tests {
     use std::ffi::OsString;
 
-    use super::parse;
-    use crate::Format;
+    use super::{parse, shortfalls};
+    use crate::{Counter, Format, Report, Totals};
+
+    #[test]
+    fn a_shortfall_never_reads_as_the_minimum() {
+        let lines = Counter { covered: 9996, total: 10000 };
+        let report = Report {
+            root: String::new(),
+            inputs: Vec::new(),
+            kinds: Vec::new(),
+            totals: Totals { lines, ..Totals::default() },
+            diff: None,
+            files: Vec::new(),
+            warnings: Vec::new(),
+        };
+        assert_eq!(
+            shortfalls(&report, [Some(100.0), None, None, None]),
+            ["line coverage 99.9% is under the minimum 100%"]
+        );
+        assert!(shortfalls(&report, [Some(99.96), None, None, None]).is_empty());
+    }
 
     fn arguments(line: &str) -> Vec<OsString> {
         line.split(' ').map(OsString::from).collect()
