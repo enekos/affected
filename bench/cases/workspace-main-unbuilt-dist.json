@@ -1,0 +1,58 @@
+{
+  "description": "A workspace package whose `main` points at a gitignored, unbuilt `dist/` is followed to its source through the package tsconfig's outDir and include.",
+  "base": {
+    ".gitignore": "node_modules\ndist\n",
+    "package.json": {
+      "name": "root",
+      "private": true,
+      "workspaces": [
+        "packages/*"
+      ]
+    },
+    "packages/app/package.json": {
+      "name": "@acme/app",
+      "dependencies": {
+        "@acme/lib": "*"
+      }
+    },
+    "packages/app/src/a.ts": "import { util } from '@acme/lib'\nexport const a = util\n",
+    "packages/app/src/b.ts": "export const b = 1\n",
+    "packages/lib/package.json": {
+      "name": "@acme/lib",
+      "main": "dist/index.js",
+      "types": "dist/index.d.ts"
+    },
+    "packages/lib/tsconfig.json": {
+      "compilerOptions": {
+        "outDir": "dist"
+      },
+      "include": [
+        "src"
+      ]
+    },
+    "packages/lib/src/index.ts": "export { util } from './util'\n",
+    "packages/lib/src/util.ts": "export const util = 1\n"
+  },
+  "symlinks": {
+    "node_modules/@acme/lib": "../../packages/lib"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "packages/lib/src/util.ts",
+      "content": "export const util = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "packages/app/src/a.ts",
+    "b": "packages/app/src/b.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "b"
+    ]
+  }
+}

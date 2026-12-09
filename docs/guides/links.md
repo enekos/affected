@@ -158,9 +158,9 @@ Deleting a template a mailer names hits the mailer on the base revision.
 
 ### Workspace packages consumed through their build output
 
-When a workspace package's `main` points at a gitignored `dist/` and CI analyses before installing or
-building, `import '@acme/ui'` stands for the package's version range, which a source edit does not
-change. Point it at the source instead:
+A workspace package whose `main` or `exports` point at a gitignored `dist/` is followed to its source
+through its tsconfig's `outDir` → `rootDir`, or `src/`. When its source lives anywhere else (a package
+generated from schemas, a custom build), the import is a diagnostic; point it at the source instead:
 
 ```ts
 ...links.packageSource('@acme/ui', 'packages/ui/src/**')

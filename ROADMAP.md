@@ -137,9 +137,9 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
 - [ ] Diagnose path-casing mismatches on case-insensitive filesystems.
 - [ ] Submodules: a gitlink change counts as everything below it changed.
 - [ ] Blobless clones (`filter: blob:none`): prefetch the base blobs in one batch.
-- [ ] Resolve workspaces from the base revision's `pnpm-workspace.yaml` / `workspaces`, not from head's
+- [x] Resolve workspaces from the base revision's `pnpm-workspace.yaml` / `workspaces`, not from head's
       `node_modules`.
-- [ ] A workspace package before `install`, or whose `main` points at an unbuilt `dist/`, is a leaf even under
+- [x] A workspace package before `install`, or whose `main` points at an unbuilt `dist/`, is a leaf even under
       `--strict`; follow it to its source from the workspace globs (a `packageSource` link is the workaround).
 - [ ] Bundler aliases outside tsconfig (`vite.config`, webpack `resolve.alias`), read statically.
 - [ ] `compilerOptions.types` and ambient `.d.ts` files as inputs of every root.

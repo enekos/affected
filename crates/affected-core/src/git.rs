@@ -134,6 +134,45 @@ impl Git {
         Ok(files)
     }
 
+    /// Of `paths`, those `.gitignore` rules exclude; tracked paths never count as ignored.
+    pub(crate) fn ignored(&self, paths: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let failed = |source| Error::Io { path: PathBuf::from("git"), source };
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(["check-ignore", "-z", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(failed)?;
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(&path_bytes(path.strip_prefix(&self.root).unwrap_or(path)));
+            input.push(0);
+        }
+        let stdin = child.stdin.take();
+        // Written beside the read, so a full stdout pipe cannot stall the write.
+        let output = std::thread::scope(|scope| {
+            let writer = scope.spawn(move || stdin.map_or(Ok(()), |mut stdin| stdin.write_all(&input)));
+            let output = child.wait_with_output();
+            let written = writer.join().unwrap_or_else(|_| Err(io::Error::other("stdin writer panicked")));
+            output.and_then(|output| written.map(|()| output))
+        })
+        .map_err(failed)?;
+        // `check-ignore` exits 1 when nothing is ignored.
+        if !matches!(output.status.code(), Some(0 | 1)) {
+            return Err(Error::Git {
+                command: "check-ignore".to_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+        self.paths(&output.stdout)
+    }
+
     /// Every blob in `revision` as (repository-relative path, object id).
     pub(crate) fn ls_tree(&self, revision: &str) -> Result<Vec<TreeBlob>, Error> {
         let output = self.run(&["ls-tree", "-r", "-z", "--full-tree", revision])?;
@@ -168,6 +207,17 @@ impl Git {
 fn path_of(bytes: &[u8]) -> Result<&Path, Error> {
     use std::os::unix::ffi::OsStrExt;
     Ok(Path::new(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+/// A path as git reads it on stdin.
+#[cfg(unix)]
+fn path_bytes(path: &Path) -> Vec<u8> {
+    path.as_os_str().as_encoded_bytes().to_vec()
+}
+
+#[cfg(not(unix))]
+fn path_bytes(path: &Path) -> Vec<u8> {
+    path.to_string_lossy().replace('\\', "/").into_bytes()
 }
 
 #[cfg(not(unix))]

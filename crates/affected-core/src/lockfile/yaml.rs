@@ -9,7 +9,7 @@ const MAX_DEPTH: usize = 32;
 
 /// Every document in `text`; `None` for invalid YAML, aliases, tags, or keys that are not
 /// scalars. Lockfiles use none of them, and an alias could expand exponentially.
-pub(super) fn documents(text: &str) -> Option<Vec<Value>> {
+pub(crate) fn documents(text: &str) -> Option<Vec<Value>> {
     let mut builder = Builder::default();
     Parser::new_from_str(text).load(&mut builder, true).ok()?;
     (!builder.failed && builder.stack.is_empty()).then_some(builder.documents)
