@@ -70,6 +70,19 @@ npx @enekos/affected tests --format vitest           # runner arguments for the 
 [CI guide →](https://enekos.github.io/affected/guides/ci.html) ·
 [Test selection →](https://enekos.github.io/affected/guides/test-selection.html)
 
+## Coding agents
+
+`affected mcp` is an MCP server for Claude Code, Codex and Cursor. Its tools return the tests an
+edit reaches with a command that runs them (`affected_tests`), the chain behind one (`why`), and what
+depends on a file before it is edited (`blast_radius`):
+
+```sh
+claude mcp add affected -- npx -y @enekos/affected mcp
+```
+
+The [agents guide](https://enekos.github.io/affected/guides/agents.html) has a Claude Code hook that runs
+the affected tests before Claude finishes, an `AGENTS.md` snippet, and lefthook and husky hooks.
+
 ## Install
 
 ```sh

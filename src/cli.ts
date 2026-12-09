@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { affected, compareShadow, detectBase, expandGlobs, isGlob, shadowPlan, type Affected, type EntryInput, type EntryPaths, type TraceEdge } from './index.ts'
 import { coverageCli } from './coverage.ts'
+import { mcpCli } from './mcp.ts'
 import { loadConfig, type AffectedConfig, type Runner } from './config.ts'
 import { detectRunner, discoverTests, testEntries } from './tests.ts'
 import { APP_ENTRY, selectThroughApp, withApp } from './app.ts'
@@ -29,6 +30,8 @@ const usage = `Usage:
   affected coverage [reports…] [options] [-- <command…>]
                                       Line, function, branch and changed-line coverage from V8,
                                       Istanbul or lcov reports; \`affected coverage --help\`.
+  affected mcp [--cwd <dir>]          Serve the Model Context Protocol on stdio for coding agents;
+                                      \`affected mcp --help\`.
 
 Entries:
   --entry, -e <name>=<paths>  Entry to check: a tsconfig.json, or files and globs, comma-separated
@@ -194,6 +197,7 @@ async function main(argv: string[]) {
     return
   }
   if (argv[0] === 'observations') return observations(argv.slice(1))
+  if (argv[0] === 'mcp') return mcpCli(argv.slice(1))
   const separator = argv.indexOf('--')
   const command = separator === -1 ? undefined : argv.slice(separator + 1)
   const args = separator === -1 ? argv : argv.slice(0, separator)
