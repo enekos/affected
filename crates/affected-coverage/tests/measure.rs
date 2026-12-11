@@ -557,7 +557,7 @@ fn reads_lcov_and_istanbul_reports() {
                        "loc": { "start": { "line": 1, "column": 26 }, "end": { "line": 3, "column": 1 } }, "line": 1 },
             },
             "branchMap": {
-                "0": { "type": "if", "line": 6, "loc": { "start": { "line": 6, "column": 2 }, "end": { "line": 10, "column": 3 } },
+                "0": { "type": "if", "line": 6, "loc": { "start": { "line": 6, "column": 2 }, "end": { "line": 10, "column": -1 } },
                        "locations": [
                            { "start": { "line": 6, "column": 2 }, "end": { "line": 10, "column": 3 } },
                            { "start": { "line": 8, "column": 9 }, "end": { "line": 10, "column": 3 } },

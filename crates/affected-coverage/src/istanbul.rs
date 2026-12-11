@@ -19,8 +19,17 @@ use crate::v8::{Context, Ingested};
 struct Position {
     #[serde(default)]
     line: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "istanbul_column")]
     column: Option<u32>,
+}
+
+// v8-to-istanbul can report -1 for an unknown column at a mapped range boundary.
+// Keep the line and its execution counts, as for a position with an omitted column.
+fn istanbul_column<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
+    match Option::<i64>::deserialize(input)? {
+        None | Some(-1) => Ok(None),
+        Some(value) => u32::try_from(value).map(Some).map_err(serde::de::Error::custom),
+    }
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
