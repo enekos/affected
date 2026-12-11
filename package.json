@@ -37,7 +37,10 @@
       "default": "./dist/playwright.js"
     },
     "./package.json": "./package.json",
-    "./jest": "./jest/index.cjs"
+    "./jest": {
+      "types": "./jest/index.d.cts",
+      "default": "./jest/index.cjs"
+    }
   },
   "bin": {
     "affected": "./dist/cli.js"

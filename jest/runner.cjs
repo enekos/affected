@@ -1,3 +1,4 @@
+const { existsSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const { isAbsolute, relative, sep } = require('node:path');
 const { fileURLToPath } = require('node:url');
@@ -27,6 +28,10 @@ module.exports = async function run(globalConfig, project, environment, runtime,
       // shouldInstrument also supports forceCoverageMatch and collectCoverageFrom for files
       // outside this runtime's transform list. It only needs to know if this filename is in it.
       include = inRoot && shouldInstrument(filename, options, project, sources.has(filename) ? [filename] : []);
+      const source = sources.get(filename);
+      if (include && source && source.code !== source.originalCode && (!source.sourceMapPath || !existsSync(source.sourceMapPath))) {
+        throw new Error(`Jest transformed ${filename} without a source map. Enable source maps in its transformer to measure the original file.`);
+      }
       selected.set(filename, include);
     }
     if (include) result.v8Coverage.push({ result: { ...script, url: filename }, codeTransformResult: sources.get(filename) });

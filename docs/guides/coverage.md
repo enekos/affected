@@ -122,7 +122,7 @@ affected coverage coverage/coverage-final.json --base auto
 ```
 
 For multi-project runs, put `...project` in each project and the reporter in the root config.
-Append `reporter` to any existing test reporters. Give each parallel CI job a separate coverage
+Transforms that rewrite code must emit source maps. Append `reporter` to any existing test reporters. Give each parallel CI job a separate coverage
 directory and pass the reports from the current run to `affected coverage` after the jobs finish.
 
 ## Coverage of a diff

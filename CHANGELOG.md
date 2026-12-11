@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 - Add `@enekos/affected/jest` to collect V8 coverage once per Jest worker and report the results against original source locations.
+- Read Jest Istanbul reports that use `-1` for an unknown source-map column without dropping the containing file.
 
 ## [0.6.0] - 2026-12-09
 
