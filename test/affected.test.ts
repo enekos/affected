@@ -272,3 +272,49 @@ test('shadow comparison finds skipped failures and reports incomplete full runs'
   assert.deepEqual(JSON.parse(compare.stdout).missed, ['b.test.ts'])
   assert.equal(run('-e','a=a.test.ts','--misspelled').status, 2)
 })
+
+test('Playwright shadow comparison reads nested suites, flaky retries and global errors', () => {
+  const plan = { version: 1, runner: 'playwright', entries: [
+    { name: '[a] › x.spec.ts', path: 'e2e/x.spec.ts', selected: true, reason: null },
+    { name: '[a] › y.spec.ts', path: 'e2e/y.spec.ts', selected: false, reason: null },
+    { name: '[a] › z.spec.ts', path: 'e2e/z.spec.ts', selected: false, reason: null },
+  ] }
+  const test = (projectName: string, status: string) => ({ projectName, status, results: [] })
+  const results = { config: {}, errors: [], stats: { unexpected: 1 }, suites: [
+    { title: 'x.spec.ts', file: 'x.spec.ts', specs: [], suites: [{ title: 'group', specs: [{ file: 'x.spec.ts', tests: [test('a', 'expected')] }] }] },
+    { title: 'y.spec.ts', file: 'y.spec.ts', specs: [{ file: 'y.spec.ts', tests: [test('a', 'unexpected')] }] },
+    { title: 'z.spec.ts', file: 'z.spec.ts', specs: [{ file: 'z.spec.ts', tests: [test('a', 'flaky')] }] },
+  ] }
+  assert.deepEqual(compareShadow(plan, results), { candidates: 3, selected: 1, executedSuites: 3, failed: ['[a] › y.spec.ts'],
+    missed: ['[a] › y.spec.ts'], missingResults: [], flaky: ['[a] › z.spec.ts'] })
+  assert.throws(() => compareShadow(plan, { suites: [results.suites[0]], errors: [{ message: 'global setup' }] }), /without identifying/)
+  assert.throws(() => compareShadow(plan, { testResults: [] }), /needs Playwright JSON/)
+  assert.throws(() => compareShadow({ ...plan, runner: undefined }, results), /Vitest or Jest/)
+})
+
+test('explain lists every chain when asked, and the graph exports', t => {
+  const { root, write } = repo(t, {
+    'web/main.ts': "import './a'\nimport './b'",
+    'web/a.ts': "import './shared'",
+    'web/b.ts': "import './shared'",
+    'web/shared.ts': 'export const s = 1',
+    'other.ts': 'export {}',
+  })
+  write({ 'web/shared.ts': 'export const s = 2' })
+  const options = { cwd: root, entries: { web: 'web/main.ts', other: 'other.ts' }, base: 'main' }
+  const plain = affected(options)
+  assert.throws(() => plain.explain('web'), /was not explained/)
+  const result = affected({ ...options, explain: ['web'], explainLimit: 5 })
+  assert.deepEqual(result.explain('web'), {
+    entry: 'web',
+    chains: [{ side: 'head', files: ['web/main.ts', 'web/a.ts', 'web/shared.ts'] }, { side: 'head', files: ['web/main.ts', 'web/b.ts', 'web/shared.ts'] }],
+    truncated: false,
+  })
+  assert.throws(() => result.explain('other'), /was not explained/)
+  assert.equal(affected({ ...options, explain: true, explainLimit: 1 }).explain('web').truncated, true)
+  const dot = affected({ ...options, graph: 'dot' }).dot
+  assert.match(dot ?? '', /^digraph affected \{/)
+  const graph = affected({ ...options, graph: 'json' }).graph
+  assert.deepEqual(graph?.entries.map(entry => entry.name), ['web', 'other'])
+  assert.equal(graph?.edges.length, 4)
+})

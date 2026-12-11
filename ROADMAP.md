@@ -60,23 +60,23 @@ minutes and missed 0 failures".
 - [x] **Links and repos** (0.3.0). Declared dependencies no import shows (generated code, virtual
       modules, templates named in strings, another repository's changes), checked against protobuf-es,
       SvelteKit, Vue, GraphQL codegen and tsup projects.
-- [ ] **Shadow by default in the Action.** `mode: shadow` runs the full suite, records what affected would
+- [x] **Shadow in the Action.** (Opt-in `mode: shadow`: the default stays `select`, so existing `@v0` workflows keep skipping.) `mode: shadow` runs the full suite, records what affected would
       have picked, and compares it with the runner's JSON report. Switching to `mode: select` is one line.
-- [ ] **PR comment: blast radius.** Hit entries, the shortest chain per entry, uncertain entries with
+- [x] **PR comment: blast radius.** Hit entries, the shortest chain per entry, uncertain entries with
       their reason, and in shadow mode the time that would have been skipped. Reviewers want this before
       CI does.
-- [ ] **Savings and safety ledger.** Append each shadow result to a JSON artifact or a branch file. The
+- [x] **Savings and safety ledger.** Append each shadow result to a JSON artifact or a branch file. The
       job summary shows trailing precision, recall and minutes saved. "0 misses over 50 runs" is the
       number that gets the flag flipped.
-- [ ] **Reorder instead of skip.** `--order` runs hit tests first, closest chain first, then the rest. It
+- [x] **Reorder instead of skip.** `--order` runs hit tests first, closest chain first, then the rest. It
       cuts time to first failure and cannot miss anything. This is the mode for teams that won't skip yet.
-- [ ] **Safety-net presets.** Select on PRs, run everything on the merge queue and on `main`. When a later
+- [x] **Safety-net presets.** Select on PRs, run everything on the merge queue and on `main`. When a later
       full run fails a test the selection skipped, record the miss with its chain.
 - [ ] **Selection Bench.** A public, reproducible benchmark that replays real commits from popular OSS
       repos (date-fns, Vite, Zod, tRPC, Nano ID, …) and scores affected, `vitest --changed`,
       `jest --findRelatedTests`, Nx and Turbo on recall against the tests that actually failed and on time
       saved. Publish it on the docs site. It doubles as the regression suite: every miss is a bug report.
-- [ ] **Explain.** `--explain <entry>` shows every chain, not only the shortest, and `--graph
+- [x] **Explain.** `--explain <entry>` shows every chain, not only the shortest, and `--graph
       dot|json` exports the graph (`--graph mermaid` shipped in 0.3.0).
 
 ## 0.4 — agents and editors
@@ -84,14 +84,15 @@ minutes and missed 0 failures".
 Coding agents edit code and then guess what to test: the whole suite, which is slow, or nothing, which is
 wrong. `affected` gives them the exact set and the reason.
 
-- [ ] **MCP server** (`affected mcp`). Tools: `affected_tests(changed?)`, `why(entry)`,
+- [x] **MCP server** (`affected mcp`). Tools: `affected_tests(changed?)`, `why(entry)`,
       `blast_radius(file)` (which entries reach a file, asked before editing it) and `entries()`. Uses the
       config file when one exists.
-- [ ] **Agent recipes.** A Claude Code / Codex hook that runs the affected tests after edits and before
+- [x] **Agent recipes.** A Claude Code / Codex hook that runs the affected tests after edits and before
       "done", plus an `AGENTS.md` snippet.
 - [ ] **Daemon and watch mode.** Keep both graphs warm, update on file events, answer in single-digit ms,
       so agents and editors can ask after every edit.
-- [ ] **Pre-commit/pre-push.** `affected tests --uncommitted` recipes for lefthook and husky.
+- [x] **Pre-commit/pre-push.** Recipes for lefthook and husky; `affected tests --base HEAD` is the
+      uncommitted-only selection.
 - [ ] **VS Code extension.** A status bar showing "N tests affected by your changes", one-click run, and a
       "what reaches this file" view from `blast_radius`.
 
@@ -105,10 +106,11 @@ The same graph decides more than which unit tests to run. Each item brings a new
 - [x] **Coverage** (0.4.0). `affected coverage` reads raw V8 output, Istanbul JSON and lcov, and reports
       coverage of the changed lines; `enekos/affected/coverage@v0` puts it, with the blast radius, in a pull
       request comment. It is the reader the next item needs.
-- [ ] **E2E through observed edges.** Unit tests import app code; Playwright specs don't. Learn
-      spec-to-source edges from V8 coverage of a nightly full run, store them as traced edges (the format
-      already on main), and select specs from them. Expire learned edges per file blob, and run everything
-      for files with no observation.
+- [x] **E2E through observed edges.** Unit tests import app code; Playwright specs don't. The
+      `observe` fixture learns spec-to-source edges from Chromium coverage of a full run; `--observed`
+      selects specs from them, expires each edge by file blob, and runs everything for files with no
+      observation. (A separate file rather than `--trace` edges, which carry no blob and would add each
+      observed file's whole import closure.)
 - [ ] **Deploy selection.** Entries per service or worker (`bin`, Dockerfile `COPY` inputs, serverless
       handlers), with `--format matrix` for "deploy only what changed". Pairs with preview environments.
 - [ ] **LLM eval selection.** Where this tool started: prompt catalogs, tool schemas and fixtures as
@@ -136,9 +138,9 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
 - [ ] Diagnose path-casing mismatches on case-insensitive filesystems.
 - [ ] Submodules: a gitlink change counts as everything below it changed.
 - [ ] Blobless clones (`filter: blob:none`): prefetch the base blobs in one batch.
-- [ ] Resolve workspaces from the base revision's `pnpm-workspace.yaml` / `workspaces`, not from head's
+- [x] Resolve workspaces from the base revision's `pnpm-workspace.yaml` / `workspaces`, not from head's
       `node_modules`.
-- [ ] A workspace package before `install`, or whose `main` points at an unbuilt `dist/`, is a leaf even under
+- [x] A workspace package before `install`, or whose `main` points at an unbuilt `dist/`, is a leaf even under
       `--strict`; follow it to its source from the workspace globs (a `packageSource` link is the workaround).
 - [ ] Bundler aliases outside tsconfig (`vite.config`, webpack `resolve.alias`), read statically.
 - [ ] `compilerOptions.types` and ambient `.d.ts` files as inputs of every root.
@@ -148,6 +150,15 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
       barrel import of a generated package stops standing for every schema.
 - [ ] Cross-repo links walk the other checkout's graph instead of matching its changed files.
 - [ ] Yarn PnP.
+- [x] Silent misses found by the 2026-12-09 audit: dotted wildcard-free `include`, `${configDir}`, `extends`
+      through `exports`, hoisted undeclared packages, the automatic JSX runtime, `createRequire`/
+      `import.meta.resolve`/`module.require`/scheme-less `new URL`, `import.meta.glob` `base` and root
+      patterns, recursive computed requests, Vue `<script src>` and `generic`, every `exports` condition,
+      non-UTF-8 git paths.
+- [ ] Alias globs (`import.meta.glob('@/pages/*')`) are diagnostics; expand them through tsconfig `paths`.
+- [ ] Root-relative `import.meta.glob` assumes the nearest tsconfig's directory is the Vite root; read
+      `root` from `vite.config`.
+- [ ] Aliases of `require` other than `createRequire` (`const r = require`) are not followed.
 
 ## How to measure
 

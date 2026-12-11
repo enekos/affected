@@ -115,6 +115,40 @@ impl Resolver {
         (matching.next().is_none() && (best > 1 || wanted.len() == 1)).then_some(found.as_str())
     }
 
+    /// Where the machine that wrote `name` had the repository, given the file `name` turned out
+    /// to be: `name` less the components of that file's place under the root. A rooted name
+    /// counts though it has no drive: on Windows, `/home/runner/...` from a Linux report.
+    pub(crate) fn root_of(&self, name: &Path, found: &Path) -> Option<PathBuf> {
+        if !name.has_root() {
+            return None;
+        }
+        let relative = self.relative(found)?;
+        let mut root = normalize(name);
+        for part in relative.rsplit('/') {
+            if root.file_name()?.to_str()? != part {
+                return None;
+            }
+            root.pop();
+        }
+        Some(root)
+    }
+
+    /// The existing file `name` is under the longest of `roots` that holds it.
+    pub(crate) fn under(&self, name: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
+        let name = normalize(name);
+        let rest = roots
+            .iter()
+            .filter_map(|root| name.strip_prefix(root).ok().map(|rest| (root.components().count(), rest)))
+            .max_by_key(|(depth, _)| *depth)?
+            .1;
+        if rest.as_os_str().is_empty() || !rest.components().all(|component| matches!(component, Component::Normal(_)))
+        {
+            return None;
+        }
+        let path = self.root.join(rest);
+        path.is_file().then(|| dunce::canonicalize(path).ok()).flatten().filter(|path| path.starts_with(&self.root))
+    }
+
     /// `path` relative to the root with forward slashes, or `None` outside it.
     pub(crate) fn relative(&self, path: &Path) -> Option<String> {
         let relative = path.strip_prefix(&self.root).ok()?;

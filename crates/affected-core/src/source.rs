@@ -15,6 +15,10 @@ pub(crate) trait Source: FileSystem + Clone + 'static {
 
     /// Whether `path` has the same contents here as in the working tree.
     fn matches_disk(&self, path: &Path) -> bool;
+
+    /// Whether this tree tracks a file or directory at `path`; `None` when it cannot tell,
+    /// as the working tree cannot without asking git.
+    fn is_tracked(&self, path: &Path) -> Option<bool>;
 }
 
 /// The working tree.
@@ -45,8 +49,10 @@ impl FileSystem for Disk {
     fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
         self.0.symlink_metadata(path).map_err(|error| fs::symlink_metadata(path).err().unwrap_or(error))
     }
+    /// A link reads as its real path: a target spelled through another symlink (macOS `/var`)
+    /// or a Windows 8.3 short name still lands inside the canonical root.
     fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
-        self.0.read_link(path)
+        dunce::canonicalize(path).or_else(|_| self.0.read_link(path))
     }
     /// Without the `\\?\` verbatim prefix on Windows, so resolved paths compare equal to git's.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
@@ -77,6 +83,10 @@ impl Source for Disk {
 
     fn matches_disk(&self, _path: &Path) -> bool {
         true
+    }
+
+    fn is_tracked(&self, _path: &Path) -> Option<bool> {
+        None
     }
 }
 
@@ -236,5 +246,9 @@ impl Source for GitTree {
 
     fn matches_disk(&self, path: &Path) -> bool {
         !self.0.links.contains_key(path) && !self.0.differs.contains(path)
+    }
+
+    fn is_tracked(&self, path: &Path) -> Option<bool> {
+        Some(self.0.blobs.contains_key(path) || self.0.dirs.contains(path))
     }
 }

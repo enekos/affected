@@ -213,12 +213,9 @@ fn from_positional(positional: &Positional, source: Option<&Source>, report: &mu
         .map(|(line, hits)| LineHits { line: *line, hits: *hits })
         .collect();
     lines.sort_unstable_by_key(|line| line.line);
-    if let Some(last) = lines.last()
-        && report.attributed.len() < last.line as usize
-    {
-        report.attributed.resize(last.line as usize, None);
-    }
-    for line in &lines {
+    // Without the file the lines are all there is: a table as long as the last of them could be
+    // as long as a report cares to claim.
+    for line in lines.iter().filter(|_| source.is_some()) {
         if let Some(attributed) = report.attributed.get_mut(line.line as usize - 1) {
             *attributed = Some(line.hits);
         }
@@ -239,18 +236,18 @@ fn from_positional(positional: &Positional, source: Option<&Source>, report: &mu
     let mut branches: Vec<(&(u32, Box<str>), &crate::evidence::Branch)> = positional.branches.iter().collect();
     // Block ids are numbers in every tool that writes them; the text settles the rest.
     branches.sort_unstable_by_key(|(key, _)| (key.0, key.1.parse::<u64>().unwrap_or(u64::MAX), &key.1));
-    let covered = |line: u32| {
-        report.attributed.get(line.saturating_sub(1) as usize).copied().flatten().is_some_and(|hits| hits > 0)
-    };
+    let covered = |line: u32| report.hits(line).is_some_and(|hits| hits > 0);
     let mut partial: Vec<u32> = Vec::new();
+    let mut hits = Vec::with_capacity(branches.len());
     for ((line, _), branch) in branches {
         if branch.arms.contains(&0) && covered(*line) {
             partial.push(*line);
         }
         let kind = branch.kind.as_deref().unwrap_or("branch").to_owned();
-        report.branches.push(BranchHits { line: *line, kind, arms: branch.arms.clone() });
+        hits.push(BranchHits { line: *line, kind, arms: branch.arms.clone() });
     }
     partial.dedup();
+    report.branches.extend(hits);
     report.partial = partial;
 }
 
@@ -438,29 +435,38 @@ impl<'a> Unloaded<'a> {
 }
 
 /// The changed lines of one file that can run, and whether they did.
-fn changed(path: &str, hunks: &[(u32, u32)], attributed: &[Option<u64>], partial: &[u32]) -> Option<DiffFile> {
-    let mut file =
+fn changed(path: &str, hunks: &[(u32, u32)], file: &FileReport, partial: &[u32]) -> Option<DiffFile> {
+    let mut out =
         DiffFile { path: path.to_owned(), covered: 0, uncovered: Vec::new(), partial: Vec::new(), unknown: None };
     let mut uncovered = Vec::new();
-    let last = to_u32(attributed.len());
-    for (start, end) in hunks {
-        for line in (*start).max(1)..=(*end).min(last) {
-            match attributed.get(line as usize - 1).copied().flatten() {
-                Some(0) => uncovered.push(line),
-                Some(_) => {
-                    file.covered += 1;
-                    if partial.binary_search(&line).is_ok() {
-                        file.partial.push(line);
-                    }
-                }
-                None => {}
+    let mut count = |line: u32, hits: Option<u64>| match hits {
+        Some(0) => uncovered.push(line),
+        Some(_) => {
+            out.covered += 1;
+            if partial.binary_search(&line).is_ok() {
+                out.partial.push(line);
+            }
+        }
+        None => {}
+    };
+    if file.attributed.is_empty() {
+        // Only the lines the report counted: a hunk may run to the end of any file.
+        let inside = |line: u32| hunks.iter().any(|(start, end)| (*start..=*end).contains(&line));
+        file.lines.iter().filter(|line| inside(line.line)).for_each(|line| count(line.line, Some(line.hits)));
+    } else {
+        let last = to_u32(file.attributed.len());
+        for (start, end) in hunks {
+            for line in (*start).max(1)..=(*end).min(last) {
+                count(line, file.hits(line));
             }
         }
     }
     uncovered.sort_unstable();
     uncovered.dedup();
-    file.uncovered = ranges(uncovered.into_iter());
-    (file.covered > 0 || !file.uncovered.is_empty()).then_some(file)
+    out.uncovered = ranges(uncovered.into_iter());
+    out.partial.sort_unstable();
+    out.partial.dedup();
+    (out.covered > 0 || !out.uncovered.is_empty()).then_some(out)
 }
 
 fn diff(base: &str, changes: &Changes, files: &[FileReport], unloaded: &Unloaded<'_>, plan: &Plan<'_>) -> DiffReport {
@@ -477,16 +483,16 @@ fn diff(base: &str, changes: &Changes, files: &[FileReport], unloaded: &Unloaded
         let Some(hunks) = changes.get(path) else { continue };
         let never_run = |unknown: Unknown| {
             let all = unloaded.report(path)?;
-            let mut file = changed(path, hunks, &all.attributed, &[])?;
+            let mut file = changed(path, hunks, &all, &[])?;
             file.unknown = Some(unknown);
             Some(file)
         };
         let file = match by_path.get(path.as_str()) {
-            Some(file) if file.unloaded => changed(path, hunks, &file.attributed, &[]).map(|mut changed| {
+            Some(file) if file.unloaded => changed(path, hunks, file, &[]).map(|mut changed| {
                 changed.unknown = Some(Unknown::NeverLoaded);
                 changed
             }),
-            Some(file) if file.stale.is_none() => changed(path, hunks, &file.attributed, &file.partial),
+            Some(file) if file.stale.is_none() => changed(path, hunks, file, &file.partial),
             // Counts for another version of the file say nothing about this one.
             Some(_) if plan.allow_stale => None,
             Some(_) => never_run(Unknown::Stale),
@@ -511,4 +517,20 @@ fn diff(base: &str, changes: &Changes, files: &[FileReport], unloaded: &Unloaded
     let uncovered = |file: &DiffFile| file.uncovered.iter().map(|(start, end)| end - start + 1).sum::<u32>();
     report.files.sort_by(|left, right| uncovered(right).cmp(&uncovered(left)).then_with(|| left.path.cmp(&right.path)));
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{changed, empty};
+    use crate::report::LineHits;
+
+    #[test]
+    fn a_file_that_is_not_here_is_held_to_the_lines_its_report_counted() {
+        let mut file = empty("gone.js".to_owned(), 0);
+        file.lines = vec![LineHits { line: 2, hits: 0 }, LineHits { line: 3_000_000_000, hits: 1 }];
+        assert_eq!(file.hits(3_000_000_000), Some(1));
+        assert_eq!(file.hits(5), None);
+        let diff = changed("gone.js", &[(1, u32::MAX)], &file, &[]).expect("changed lines");
+        assert_eq!((diff.covered, diff.uncovered), (1, vec![(2, 2)]));
+    }
 }

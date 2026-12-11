@@ -1,0 +1,23 @@
+{
+  "description": "A template-literal import whose expression can hold `/` matches nested files (`./pages/${p}.ts` with p = \"a/b\").",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/e.ts": "const p = \"a/b\"\nimport(`./pages/${p}.ts`)\n",
+    "src/pages/a/b.ts": "export {}\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/pages/a/b.ts",
+      "content": "export const b = 1\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

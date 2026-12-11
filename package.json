@@ -1,6 +1,6 @@
 {
   "name": "@enekos/affected",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Which TypeScript entry points does this diff reach? A Rust import graph over both sides of a git diff.",
   "keywords": [
     "typescript",
@@ -32,7 +32,15 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./package.json": "./package.json"
+    "./playwright": {
+      "types": "./dist/playwright.d.ts",
+      "default": "./dist/playwright.js"
+    },
+    "./package.json": "./package.json",
+    "./jest": {
+      "types": "./jest/index.d.cts",
+      "default": "./jest/index.cjs"
+    }
   },
   "bin": {
     "affected": "./dist/cli.js"
@@ -43,7 +51,8 @@
     "native.d.cts",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "jest"
   ],
   "engines": {
     "node": ">=20"
@@ -65,17 +74,30 @@
     "build:ts": "tsc -p tsconfig.json",
     "build": "pnpm build:native && pnpm build:ts",
     "test": "node --test test/*.test.ts",
+    "bench": "node bench/run.mjs",
     "typecheck": "tsc -p tsconfig.test.json",
     "prepublishOnly": "echo 'Publish with scripts/publish.sh' && exit 1",
     "version": "napi version"
   },
   "devDependencies": {
     "@napi-rs/cli": "3.11.1",
+    "@playwright/test": "1.65.1",
     "@types/node": "^24.19.4",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "jest": "30.4.2",
+    "@swc/jest": "0.2.39",
+    "@swc/core": "1.16.20"
   },
   "packageManager": "pnpm@10.34.9",
   "publishConfig": {
     "access": "public"
+  },
+  "peerDependencies": {
+    "jest": ">=30.4.2 <31"
+  },
+  "peerDependenciesMeta": {
+    "jest": {
+      "optional": true
+    }
   }
 }

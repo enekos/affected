@@ -692,6 +692,75 @@ fn yarn_lockfiles_it_cannot_compare_select_every_entry() {
     }
 }
 
+#[test]
+fn named_barrel_consumers_follow_aliases_and_keep_opaque_edges() {
+    let repo = Repo::new(&[
+        ("ui/search.ts", "export class Search { title() { return 'old' } }"),
+        ("ui/editor.ts", "export class Editor {}"),
+        ("ui/index.ts", "export * from './search'; export * from './editor'"),
+        ("alias.ts", "export { Search as Find, Editor } from './ui'"),
+        ("search.spec.ts", "import { Find } from './alias'; new Find()"),
+        ("editor.spec.ts", "import { Editor } from './alias'; new Editor()"),
+        ("namespace.spec.ts", "import * as all from './ui'; use(all)"),
+        ("side-effect.spec.ts", "import './ui'"),
+        ("alternate.spec.ts", "import { Editor } from './alias'; import './bridge'"),
+        ("bridge.ts", "import { Search } from './ui'; use(Search)"),
+    ]);
+    let options = ["search", "editor", "namespace", "side-effect", "alternate"]
+        .into_iter()
+        .fold(Options::new(repo.path()).types(false).base("main"), |o, name| {
+            o.entry(name, Entry::Files(vec![format!("{name}.spec.ts").into()]))
+        });
+    repo.write(&[("ui/search.ts", "export class Search { title() { return 'new' } }")]);
+    let run = || analyze(&options).unwrap().entries;
+    let entries = run();
+    assert_eq!(
+        entries.iter().filter(|e| e.selected).map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        ["search", "namespace", "side-effect", "alternate"]
+    );
+    assert!(entries[1].files.contains(&"ui/search.ts".to_owned()));
+    assert_eq!(entries[0].chain, ["search.spec.ts", "alias.ts", "ui/index.ts", "ui/search.ts"]);
+    for effect in [
+        "register(); export class Search {}",
+        "export class Search { static value = register() }",
+        "import './setup'; export class Search {}",
+    ] {
+        repo.write(&[("ui/search.ts", effect)]);
+        assert!(run().iter().all(|e| e.selected));
+    }
+    // Removing module-load effects must also select all consumers.
+    repo.commit("effectful");
+    repo.write(&[("ui/search.ts", "export class Search {}")]);
+    assert!(run().iter().all(|e| e.selected));
+}
+
+#[test]
+fn runtime_bindings_union_revisions_and_widen_when_typescript_could_start_loading_a_value_import() {
+    let repo = Repo::new(&[
+        ("page.ts", "import { activate } from './plugin'; export function page() { return 'old'; }"),
+        ("plugin.ts", "console.log('loaded'); export function activate() {}"),
+        ("other.ts", "export const other = 1"),
+        ("index.ts", "export * from './page'; export * from './other'"),
+        ("prior.spec.ts", "import { page } from './index'; page()"),
+        ("unrelated.spec.ts", "import { other } from './index'; use(other)"),
+    ]);
+    let options = Options::new(repo.path())
+        .types(false)
+        .base("main")
+        .changed(vec!["page.ts".into()])
+        .entry("prior", Entry::Files(vec!["prior.spec.ts".into()]))
+        .entry("unrelated", Entry::Files(vec!["unrelated.spec.ts".into()]));
+    repo.write(&[
+        ("prior.spec.ts", "import { other } from './index'"),
+        ("page.ts", "import { activate } from './plugin'; export function page() { return 'new'; }"),
+    ]);
+    let report = analyze(&options).unwrap();
+    assert_eq!(report.entries[0].revision.as_deref(), Some("base"));
+    assert!(!report.entries[1].selected);
+    repo.write(&[("page.ts", "import { activate } from './plugin'; export function page() { activate(); }")]);
+    assert!(analyze(&options).unwrap().entries.iter().all(|e| e.selected));
+}
+
 fn linked(repo: &Repo, links: &[Link]) -> EntryReport {
     let options = Options::new(repo.path()).entry("app", Entry::Files(vec!["src/app.ts".into()])).base("main");
     let options = links.iter().cloned().fold(options, Options::link);
@@ -973,4 +1042,345 @@ fn the_stack_parent_is_the_nearest_layer_below_that_still_exists() {
 
     repo.git(&["switch", "-q", "main"]);
     assert_eq!(stack_parent(repo.path()), None, "the trunk is not in a stack");
+}
+
+#[test]
+fn a_wildcard_free_include_names_a_file_or_a_directory() {
+    let repo = Repo::new(&[
+        ("my.app/tsconfig.json", r#"{ "include": ["src/lib.v2"] }"#),
+        ("my.app/tsconfig.dot.json", r#"{ "include": ["."] }"#),
+        ("my.app/tsconfig.file.json", r#"{ "include": ["src/one.ts"] }"#),
+        ("my.app/src/lib.v2/a.ts", "export const a = 1"),
+        ("my.app/src/one.ts", "export const one = 1"),
+    ]);
+    repo.write(&[("my.app/src/lib.v2/a.ts", "export const a = 2"), ("my.app/src/one.ts", "export const one = 2")]);
+    assert_eq!(repo.analyze(config("my.app/tsconfig.json")).hits, ["my.app/src/lib.v2/a.ts"]);
+    assert_eq!(repo.analyze(config("my.app/tsconfig.dot.json")).hits, ["my.app/src/lib.v2/a.ts", "my.app/src/one.ts"]);
+    assert_eq!(repo.analyze(config("my.app/tsconfig.file.json")).hits, ["my.app/src/one.ts"]);
+}
+
+#[test]
+fn config_dir_in_an_extended_config_is_the_extending_configs_directory() {
+    let repo = Repo::new(&[
+        ("base/tsconfig.json", r#"{ "include": ["${configDir}/src"], "exclude": ["${configDir}/src/skip"] }"#),
+        ("app/tsconfig.json", r#"{ "extends": "../base/tsconfig.json" }"#),
+        ("app/src/a.ts", "export const a = 1"),
+        ("app/src/skip/b.ts", "export const b = 1"),
+    ]);
+    repo.write(&[("app/src/a.ts", "export const a = 2"), ("app/src/skip/b.ts", "export const b = 2")]);
+    let report = repo.analyze(config("app/tsconfig.json"));
+    assert_eq!(report.hits, ["app/src/a.ts"]);
+}
+
+#[test]
+fn a_tsconfig_extends_a_package_subpath_through_its_exports() {
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\n"),
+        ("config/package.json", r#"{ "name": "@ws/config", "exports": { "./base": "./configs/base.json" } }"#),
+        ("config/configs/base.json", r#"{ "include": ["${configDir}/src"] }"#),
+        ("app/tsconfig.json", r#"{ "extends": "@ws/config/base" }"#),
+        ("app/src/a.ts", "export const a = 1"),
+        ("app/other/b.ts", "export const b = 1"),
+    ]);
+    fs::create_dir_all(repo.path().join("app/node_modules/@ws")).unwrap();
+    symlink_dir(&repo.path().join("config"), &repo.path().join("app/node_modules/@ws/config"));
+    repo.write(&[("config/configs/base.json", r#"{ "include": ["${configDir}/src"], "compilerOptions": {} }"#)]);
+    let report = repo.analyze(config("app/tsconfig.json"));
+    assert_eq!(report.hits, ["config/configs/base.json"]);
+    assert_eq!(report.files, ["app/src/a.ts", "app/tsconfig.json", "config/configs/base.json"]);
+}
+
+#[test]
+fn a_lockfile_change_reaches_importers_of_an_undeclared_hoisted_package() {
+    let lock = |version: &str| {
+        format!(
+            r#"{{"lockfileVersion":3,"packages":{{"":{{"dependencies":{{"parent":"^1.0.0"}}}},
+            "node_modules/parent":{{"version":"1.0.0","dependencies":{{"hoisted":"^1.0.0"}}}},
+            "node_modules/hoisted":{{"version":"{version}"}},"node_modules/other":{{"version":"1.0.0"}}}}}}"#
+        )
+    };
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\n"),
+        ("package.json", r#"{ "dependencies": { "parent": "^1.0.0" } }"#),
+        ("package-lock.json", &lock("1.1.0")),
+        ("phantom.ts", "import 'hoisted'"),
+        ("other.ts", "import 'other'"),
+        ("node_modules/hoisted/package.json", r#"{ "name": "hoisted", "main": "i.js" }"#),
+        ("node_modules/hoisted/i.js", ""),
+        ("node_modules/other/package.json", r#"{ "name": "other", "main": "i.js" }"#),
+        ("node_modules/other/i.js", ""),
+    ]);
+    repo.write(&[("package-lock.json", &lock("1.2.0"))]);
+    let options = Options::new(repo.path())
+        .entry("phantom", Entry::Files(vec!["phantom.ts".into()]))
+        .entry("other", Entry::Files(vec!["other.ts".into()]))
+        .base("main");
+    let report = analyze(&options).unwrap();
+    assert_eq!(report.entries[0].chain, ["phantom.ts", "package.json#hoisted:hoisted", "package-lock.json"]);
+    assert!(!report.entries[1].is_hit());
+}
+
+#[test]
+fn the_automatic_jsx_runtime_is_an_import_of_every_jsx_file() {
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\n"),
+        ("package.json", r#"{ "dependencies": { "react": "19.0.0", "preact": "10.0.0" } }"#),
+        ("tsconfig.json", r#"{ "compilerOptions": { "jsx": "react-jsx" } }"#),
+        ("Btn.tsx", "export const Btn = () => <button />"),
+        ("P.tsx", "/** @jsxImportSource preact */\nexport const P = () => <p />"),
+        ("plain.ts", "export const x = 1"),
+        ("node_modules/react/package.json", r#"{ "name": "react", "exports": { "./jsx-runtime": "./j.js" } }"#),
+        ("node_modules/react/j.js", ""),
+        ("node_modules/preact/package.json", r#"{ "name": "preact", "exports": { "./jsx-runtime": "./j.js" } }"#),
+        ("node_modules/preact/j.js", ""),
+    ]);
+    repo.write(&[("package.json", r#"{ "dependencies": { "react": "19.1.0", "preact": "10.1.0" } }"#)]);
+    let options = Options::new(repo.path())
+        .entry("btn", Entry::Files(vec!["Btn.tsx".into()]))
+        .entry("p", Entry::Files(vec!["P.tsx".into()]))
+        .entry("plain", Entry::Files(vec!["plain.ts".into()]))
+        .base("main");
+    let report = analyze(&options).unwrap();
+    assert_eq!(report.entries[0].hits, ["package.json#react"]);
+    assert_eq!(report.entries[1].hits, ["package.json#preact"]);
+    assert!(!report.entries[2].is_hit());
+    assert!(report.entries.iter().all(|entry| entry.diagnostics.is_empty()));
+}
+
+#[test]
+fn module_relative_requests_are_edges_or_uncertain() {
+    let repo = Repo::new(&[
+        (
+            "main.ts",
+            "import { createRequire } from 'node:module'\n\
+             const req = createRequire(import.meta.url)\n\
+             req('./lib/a')\n\
+             import.meta.resolve('./lib/b.ts')\n\
+             new Worker(new URL('lib/c.ts', import.meta.url))\n\
+             new Worker(new URL(`./w/${n}.ts`, import.meta.url))",
+        ),
+        ("e8.cjs", "module.require('./lib/e')"),
+        ("dynamic.ts", "import { createRequire } from 'node:module'\ncreateRequire(import.meta.url)(name)"),
+        ("lib/a.ts", "export {}"),
+        ("lib/b.ts", "export {}"),
+        ("lib/c.ts", "export {}"),
+        ("lib/e.ts", "export {}"),
+        ("w/x.ts", "export {}"),
+    ]);
+    repo.write(&[
+        ("lib/a.ts", "export const a = 1"),
+        ("lib/b.ts", "export const b = 1"),
+        ("lib/c.ts", "export const c = 1"),
+        ("lib/e.ts", "export const e = 1"),
+        ("w/x.ts", "export const x = 1"),
+    ]);
+    let report = repo.analyze(Entry::Files(vec!["main.ts".into()]));
+    assert_eq!(report.hits, ["lib/a.ts", "lib/b.ts", "lib/c.ts", "w/x.ts"]);
+    assert_eq!(repo.analyze(Entry::Files(vec!["e8.cjs".into()])).hits, ["lib/e.ts"]);
+    let dynamic = repo.analyze(Entry::Files(vec!["dynamic.ts".into()]));
+    assert!(!dynamic.is_hit());
+    assert_eq!(dynamic.diagnostics.len(), 2);
+}
+
+#[test]
+fn import_meta_glob_bases_project_roots_and_aliases() {
+    let repo = Repo::new(&[
+        ("app/tsconfig.json", "{}"),
+        ("app/src/root.ts", "import.meta.glob('/src/pages/*.ts')"),
+        ("app/src/based.ts", "import.meta.glob('./*.ts', { base: './pages' })"),
+        ("app/src/alias.ts", "import.meta.glob('@/pages/*.ts')"),
+        ("app/src/pages/one.ts", "export {}"),
+    ]);
+    repo.write(&[("app/src/pages/one.ts", "export const one = 1")]);
+    let entry = |file: &str| repo.analyze(Entry::Files(vec![format!("app/src/{file}").into()]));
+    assert_eq!(entry("root.ts").hits, ["app/src/pages/one.ts"]);
+    let based = entry("based.ts");
+    assert_eq!(based.hits, ["app/src/pages/one.ts"]);
+    assert!(!based.files.contains(&"app/src/alias.ts".to_owned()));
+    let alias = entry("alias.ts");
+    assert!(!alias.is_hit());
+    assert_eq!(alias.diagnostics.len(), 2);
+}
+
+#[test]
+fn computed_requests_reach_nested_directories() {
+    let repo = Repo::new(&[
+        ("d1.ts", "import('./locales/' + l + '.json')"),
+        ("d3.ts", "import(`./pages/${p}.ts`)"),
+        ("locales/sub/x.json", "{}"),
+        ("pages/a/b.ts", "export {}"),
+    ]);
+    repo.write(&[("locales/sub/x.json", "{ \"x\": 1 }"), ("pages/a/b.ts", "export const b = 1")]);
+    assert_eq!(repo.analyze(Entry::Files(vec!["d1.ts".into()])).hits, ["locales/sub/x.json"]);
+    assert_eq!(repo.analyze(Entry::Files(vec!["d3.ts".into()])).hits, ["pages/a/b.ts"]);
+}
+
+#[test]
+fn vue_script_src_and_generic_attributes_are_followed() {
+    let repo = Repo::new(&[
+        ("S.vue", "<template><div/></template>\n<script lang=\"ts\" src=\"./a.ts\"></script>"),
+        (
+            "G.vue",
+            "<script setup lang=\"ts\" generic=\"T extends Record<string, number>\">\nimport { b } from './b'\n</script>",
+        ),
+        ("a.ts", "export const a = 1"),
+        ("b.ts", "export const b = 1"),
+    ]);
+    repo.write(&[("a.ts", "export const a = 2"), ("b.ts", "export const b = 2")]);
+    assert_eq!(repo.analyze(Entry::Files(vec!["S.vue".into()])).hits, ["a.ts"]);
+    let generic = repo.analyze(Entry::Files(vec!["G.vue".into()]));
+    assert_eq!(generic.hits, ["b.ts"]);
+    assert!(generic.diagnostics.is_empty());
+}
+
+#[test]
+fn every_export_condition_the_mode_allows_is_an_edge() {
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\n"),
+        (
+            "pkgs/b/package.json",
+            r#"{ "name": "b", "exports": { ".": { "browser": "./br.ts", "default": "./n.ts" } } }"#,
+        ),
+        ("pkgs/b/br.ts", "export {}"),
+        ("pkgs/b/n.ts", "export {}"),
+        (
+            "package.json",
+            r##"{ "imports": { "#cfg": { "node": "./cfg-node.ts", "default": "./cfg.ts" } }, "dependencies": { "b": "*" } }"##,
+        ),
+        ("cfg-node.ts", "export {}"),
+        ("cfg.ts", "export {}"),
+        ("i.ts", "import 'b'\nimport '#cfg'"),
+    ]);
+    fs::create_dir_all(repo.path().join("node_modules")).unwrap();
+    symlink_dir(&repo.path().join("pkgs/b"), &repo.path().join("node_modules/b"));
+    repo.write(&[("pkgs/b/br.ts", "export const br = 1"), ("cfg.ts", "export const cfg = 1")]);
+    assert_eq!(repo.analyze(Entry::Files(vec!["i.ts".into()])).hits, ["cfg.ts", "pkgs/b/br.ts"]);
+}
+
+fn strict(repo: &Repo, entry: &str, links: &[Link]) -> EntryReport {
+    let mut options = Options::new(repo.path()).entry("app", Entry::Files(vec![entry.into()])).base("main");
+    options.strict = true;
+    let options = links.iter().cloned().fold(options, Options::link);
+    analyze(&options).unwrap().entries.remove(0)
+}
+
+#[test]
+fn a_pnpm_workspace_package_before_install_is_followed_to_its_source() {
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\n"),
+        ("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n  - '!packages/ignored'\n"),
+        ("package.json", r#"{ "private": true }"#),
+        ("app/package.json", r#"{ "name": "app", "dependencies": { "@ws/lib": "workspace:*" } }"#),
+        ("app/index.ts", "import { util } from '@ws/lib'\nexport const x = util"),
+        ("packages/lib/package.json", r#"{ "name": "@ws/lib", "main": "./src/index.ts" }"#),
+        ("packages/lib/src/index.ts", "export { util } from './util'"),
+        ("packages/lib/src/util.ts", "export const util = 1"),
+    ]);
+    repo.branch("change");
+    repo.write(&[("packages/lib/src/util.ts", "export const util = 2")]);
+    let report = strict(&repo, "app/index.ts", &[]);
+    assert_eq!(report.hits, ["packages/lib/src/util.ts"]);
+    assert_eq!(report.chain, ["app/index.ts", "packages/lib/src/index.ts", "packages/lib/src/util.ts"]);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+}
+
+#[test]
+fn a_workspace_package_whose_main_is_unbuilt_output_is_followed_to_its_source() {
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\ndist\n"),
+        ("package.json", r#"{ "private": true, "workspaces": ["packages/*"] }"#),
+        ("app.ts", "import { util } from '@ws/lib'\nexport const x = util"),
+        ("packages/lib/package.json", r#"{ "name": "@ws/lib", "main": "dist/index.js", "types": "dist/index.d.ts" }"#),
+        ("packages/lib/tsconfig.json", r#"{ "compilerOptions": { "outDir": "dist" }, "include": ["src"] }"#),
+        ("packages/lib/src/index.ts", "export { util } from './util'"),
+        ("packages/lib/src/util.ts", "export const util = 1"),
+    ]);
+    fs::create_dir_all(repo.path().join("node_modules/@ws")).unwrap();
+    symlink_dir(&repo.path().join("packages/lib"), &repo.path().join("node_modules/@ws/lib"));
+    repo.branch("change");
+    repo.write(&[("packages/lib/src/util.ts", "export const util = 2")]);
+    let unbuilt = strict(&repo, "app.ts", &[]);
+    assert_eq!(unbuilt.hits, ["packages/lib/src/util.ts"]);
+    assert!(unbuilt.diagnostics.is_empty(), "{:?}", unbuilt.diagnostics);
+
+    // Built locally, the ignored output resolves but stands for its source.
+    repo.write(&[("packages/lib/dist/index.js", "exports.util = 1"), ("packages/lib/dist/index.d.ts", "export {}")]);
+    let built = strict(&repo, "app.ts", &[]);
+    assert_eq!(built.hits, ["packages/lib/src/util.ts"]);
+    assert!(!built.files.iter().any(|file| file.contains("dist")), "{:?}", built.files);
+}
+
+#[test]
+fn a_workspace_exports_source_condition_names_the_source() {
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\ndist\n"),
+        ("pnpm-workspace.yaml", "packages: [libs/**]\n"),
+        ("app.ts", "import '@ws/ui'\nimport '@ws/ui/button'"),
+        (
+            "libs/web/ui/package.json",
+            r#"{ "name": "@ws/ui", "exports": {
+                ".": { "source": "./lib/main.ts", "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+                "./*": { "types": "./dist/*.d.ts", "default": "./dist/*.js" } } }"#,
+        ),
+        ("libs/web/ui/lib/main.ts", "export const main = 1"),
+        ("libs/web/ui/src/button.tsx", "export const button = 1"),
+    ]);
+    repo.branch("change");
+    repo.write(&[("libs/web/ui/lib/main.ts", "export const main = 2")]);
+    let report = strict(&repo, "app.ts", &[]);
+    assert_eq!(report.hits, ["libs/web/ui/lib/main.ts"]);
+    assert!(report.files.contains(&"libs/web/ui/src/button.tsx".to_owned()), "{:?}", report.files);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+}
+
+#[test]
+fn a_workspace_package_renamed_by_the_change_resolves_on_each_side_from_its_own_globs() {
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\n"),
+        ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+        ("app/index.ts", "import { v } from './use'\nexport const x = v"),
+        ("app/use.ts", "export { v } from '@ws/old'"),
+        ("packages/old/package.json", r#"{ "name": "@ws/old", "main": "dist/index.js" }"#),
+        ("packages/old/src/index.ts", "export const v = 1"),
+    ]);
+    // The working tree's install only knows the new layout.
+    fs::create_dir_all(repo.path().join("node_modules/@ws")).unwrap();
+    repo.branch("change");
+    fs::create_dir_all(repo.path().join("libs")).unwrap();
+    repo.git(&["mv", "packages/old", "libs/new"]);
+    repo.write(&[
+        ("pnpm-workspace.yaml", "packages:\n  - libs/*\n"),
+        ("libs/new/package.json", r#"{ "name": "@ws/new", "main": "dist/index.js" }"#),
+        ("app/use.ts", "export { v } from '@ws/new'"),
+    ]);
+    symlink_dir(&repo.path().join("libs/new"), &repo.path().join("node_modules/@ws/new"));
+    repo.commit("rename");
+    let report = strict(&repo, "app/index.ts", &[]);
+    assert!(report.files.contains(&"packages/old/src/index.ts".to_owned()), "{:?}", report.files);
+    assert!(report.files.contains(&"libs/new/src/index.ts".to_owned()), "{:?}", report.files);
+    assert!(report.hits.contains(&"packages/old/src/index.ts".to_owned()), "{:?}", report.hits);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+}
+
+#[test]
+fn an_unmappable_workspace_package_is_a_diagnostic_unless_a_link_names_its_source() {
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\ndist\n"),
+        ("package.json", r#"{ "private": true, "workspaces": { "packages": ["gen"] } }"#),
+        ("app.ts", "import '@ws/gen'"),
+        ("gen/package.json", r#"{ "name": "@ws/gen", "main": "dist/index.js" }"#),
+        ("gen/schema.graphql", "type Q { a: Int }"),
+        ("other.ts", "export {}"),
+    ]);
+    repo.branch("change");
+    repo.write(&[("other.ts", "export const o = 1")]);
+    let report = strict(&repo, "app.ts", &[]);
+    assert!(report.is_hit(), "incomplete analysis selects under --strict");
+    assert_eq!(report.reason.as_deref(), Some("unknown"));
+    assert!(report.diagnostics.iter().any(|d| d.expression.contains("workspace package @ws/gen")), "{report:?}");
+
+    let link = Link::new(LinkFrom::Import("@ws/gen".into()), ["gen/*.graphql"]);
+    let linked = strict(&repo, "app.ts", &[link]);
+    assert!(!linked.is_hit());
+    assert!(linked.diagnostics.is_empty(), "{:?}", linked.diagnostics);
 }

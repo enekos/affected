@@ -5,6 +5,9 @@
 //! file affects an entry when either graph reaches it, so imports that were added or
 //! removed count too.
 
+mod bindings;
+mod explain;
+mod export;
 mod git;
 mod graph;
 mod imports;
@@ -15,6 +18,7 @@ mod mermaid;
 mod source;
 mod stack;
 mod tsconfig;
+mod workspace;
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -27,6 +31,9 @@ pub use links::{Link, LinkFrom, Repo};
 use oxc_resolver::FileSystem;
 use rayon::prelude::*;
 use source::{Disk, GitTree, Source};
+
+pub use explain::{Chain, DEFAULT_EXPLAIN_LIMIT, Explanation, KeepGraphs, Side};
+pub use export::{GraphEdge, GraphEntry, GraphExport, GraphNode};
 pub use stack::stack_parent;
 
 /// Where an entry's import graph starts.
@@ -99,6 +106,9 @@ pub struct Options {
     pub links: Vec<Link>,
     /// Other checkouts, for `<name>:` link targets.
     pub repos: Vec<Repo>,
+    /// Entries whose whole graph the report keeps, for [`Report::explain`], [`Report::dot`]
+    /// and [`Report::graph`].
+    pub graphs: KeepGraphs,
 }
 
 impl Options {
@@ -117,6 +127,7 @@ impl Options {
             inputs: Vec::new(),
             links: Vec::new(),
             repos: Vec::new(),
+            graphs: KeepGraphs::None,
         }
     }
 
@@ -173,6 +184,12 @@ impl Options {
         self.repos.push(repo);
         self
     }
+
+    #[must_use]
+    pub fn graphs(mut self, graphs: KeepGraphs) -> Self {
+        self.graphs = graphs;
+        self
+    }
 }
 
 /// The outcome for one entry. Paths are relative to `cwd`, with `/` separators.
@@ -182,7 +199,7 @@ pub struct EntryReport {
     pub name: String,
     /// Every file the entry reaches on either revision, sorted.
     pub files: Vec<String>,
-    /// The changed files the entry reaches, sorted.
+    /// The changed inputs that affect the entry, sorted. A runtime diff can exclude unused re-exports.
     pub hits: Vec<String>,
     /// The shortest import chain from an entry root to a changed file; empty when not hit.
     pub chain: Vec<String>,
@@ -192,6 +209,8 @@ pub struct EntryReport {
     pub reason: Option<String>,
     pub revision: Option<String>,
     pub trace_steps: Vec<String>,
+    /// Every edge on both revisions, when [`Options::graphs`] keeps this entry's graph.
+    pub(crate) graph: Option<explain::EntryGraph>,
 }
 
 impl EntryReport {
@@ -320,7 +339,7 @@ pub fn analyze(options: &Options) -> Result<Report, Error> {
     foreign.extend(changed.extract_if(.., |path| links.is_foreign(&root, path)));
     foreign.sort();
     foreign.dedup();
-    let scope = Scope { cwd: &cwd, root: &root, links, foreign };
+    let scope = Scope { cwd: &cwd, root: &root, links, foreign, git: git.as_ref() };
     if !options.uncommitted
         && let (Some(_), Some(git)) = (&fork_point, &git)
     {
@@ -337,6 +356,7 @@ struct Scope<'a> {
     links: Links,
     /// Changed files of the other repositories.
     foreign: Vec<PathBuf>,
+    git: Option<&'a Git>,
 }
 
 fn analyze_trees(
@@ -347,12 +367,17 @@ fn analyze_trees(
     tree: impl Source,
     base_tree: Option<GitTree>,
 ) -> Result<Report, Error> {
-    let head_cache = ParseCache::default();
-    let base_cache = ParseCache::default();
+    let bindings = base_tree
+        .as_ref()
+        .filter(|_| !options.types && entries.iter().any(|(_, e)| matches!(e, Entry::Files(_))))
+        .map(|base| bindings::compare(&tree, base, &changed))
+        .unwrap_or_default();
+    let head_cache = ParseCache::new(!bindings.is_empty());
+    let base_cache = ParseCache::new(!bindings.is_empty());
     // Two committed snapshots can both differ from disk *and* from one another.
     let cache = if options.uncommitted { &head_cache } else { &base_cache };
-    let Scope { cwd, root, links, foreign } = scope;
-    let shared = Shared { root, cwd, types: options.types, trace: &options.trace, links, foreign };
+    let Scope { cwd, root, links, foreign, git } = scope;
+    let shared = Shared { root, cwd, types: options.types, trace: &options.trace, links, foreign, git: *git };
     let head = Walker::new(tree, &head_cache, "head", &shared);
     let base = base_tree.map(|tree| Walker::new(tree, cache, "base", &shared));
     for (_, entry) in entries {
@@ -371,12 +396,21 @@ fn analyze_trees(
     let reports = entries
         .par_iter()
         .map(|(name, entry)| {
-            let (head_graph, base_graph) =
-                rayon::join(|| head.build(entry), || base.as_ref().map(|base| base.build(entry)).transpose());
+            let keep = options.graphs.keeps(name);
+            let (head_graph, base_graph) = rayon::join(
+                || head.build(entry, &bindings, keep),
+                || base.as_ref().map(|base| base.build(entry, &bindings, keep)).transpose(),
+            );
             let inputs = options.inputs.iter().filter(|(entry, _)| entry == name).flat_map(|(_, globs)| globs);
             let inputs = globs(cwd, &inputs.cloned().collect::<Vec<_>>())?;
             let matched = |path: &PathBuf| globals.is_match(path) || inputs.is_match(path);
-            Ok(report(name, cwd, &changed, &head_graph?, base_graph?.as_ref(), matched, &locks, options.strict))
+            let (head_graph, base_graph) = (head_graph?, base_graph?);
+            let mut report =
+                report(name, cwd, &changed, &head_graph, base_graph.as_ref(), matched, &locks, options.strict);
+            if keep {
+                report.graph = Some(explain::EntryGraph::new(cwd, &changed, &head_graph, base_graph.as_ref()));
+            }
+            Ok(report)
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let changed = changed.iter().filter(|path| !manifest::is_dependency_node(path));
@@ -550,6 +584,7 @@ fn report(
         reason,
         revision,
         trace_steps,
+        graph: None,
     }
 }
 

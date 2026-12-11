@@ -2,8 +2,8 @@ use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrayExpressionElement, BinaryOperator, CallExpression, Expression, ImportExpression, NewExpression,
-    TSImportEqualsDeclaration, TSImportType, TSModuleReference, TemplateLiteral,
+    Argument, BinaryOperator, CallExpression, Expression, ImportExpression, NewExpression, ObjectPropertyKind,
+    TSImportEqualsDeclaration, TSImportType, TSModuleReference, TemplateLiteral, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -14,6 +14,7 @@ use oxc_span::{GetSpan, SourceType};
 pub(crate) enum Kind {
     /// A module specifier, resolved like `import` resolves it.
     Module,
+    Bound(crate::bindings::Binding),
     Require,
     DynamicImport,
     Unknown,
@@ -21,10 +22,15 @@ pub(crate) enum Kind {
     /// read through `join(__dirname, …)` or `new URL(…, import.meta.url)`. A directory stands
     /// for everything below it.
     File,
-    /// A glob relative to the importing file's directory: `import.meta.glob`,
-    /// `require.context`, or a template-literal `import()` with substitutions.
+    /// A glob relative to the importing file's directory: `import.meta.glob`, `require.context`.
+    /// A leading `/` makes it relative to the project instead, as Vite reads it.
     Glob,
     GlobExcept(Vec<String>),
+    /// A computed request, `` import(`./pages/${p}.ts`) `` or `'./pages/' + p`, as a glob whose
+    /// `*` also crosses directories, since the value may hold a `/`: a webpack context.
+    Context,
+    /// The `@jsxImportSource` pragma: the package the JSX of this file compiles against.
+    JsxImportSource,
 }
 
 /// One module request found in a source file.
@@ -57,72 +63,147 @@ pub(crate) fn is_parseable(path: &Path) -> bool {
 /// Every module request in `source`: static imports and re-exports, `import()`,
 /// `require()`, `import x = require()`, `import('…')` types, triple-slash references,
 /// test-runner mocks, globs and asset paths.
-pub(crate) fn extract(path: &Path, source: &str) -> Vec<Specifier> {
+pub(crate) fn extract(path: &Path, source: &str, bindings: bool) -> Vec<Specifier> {
     if is_component(path) {
-        return component_scripts(source)
-            .flat_map(|(script, source_type)| extract_script(script, source_type))
-            .collect();
+        let mut found = Vec::new();
+        for (script, source_type, src) in component_scripts(source) {
+            if let Some(src) = src {
+                found.push(Specifier { request: src.into(), type_only: false, kind: Kind::Module });
+            }
+            found.extend(extract_script(script, source_type, false));
+        }
+        return found;
     }
     match SourceType::from_path(path) {
-        Ok(source_type) => extract_script(source, source_type),
+        Ok(source_type) => extract_script(source, source_type, bindings),
         Err(_) => Vec::new(),
     }
 }
 
-/// The `<script>` blocks of a component, and an Astro component's `---` frontmatter.
-fn component_scripts(source: &str) -> impl Iterator<Item = (&str, SourceType)> {
+/// The `<script>` blocks of a component, and an Astro component's `---` frontmatter, each with
+/// the `src` it loads its code from, if any.
+fn component_scripts(source: &str) -> impl Iterator<Item = (&str, SourceType, Option<&str>)> {
     let typescript = SourceType::ts();
     let frontmatter = source
         .strip_prefix("---")
         .and_then(|rest| rest.find("\n---").and_then(|end| rest.get(..end)))
-        .map(|block| (block, typescript));
+        .map(|block| (block, typescript, None));
     let mut rest = source;
     let blocks = std::iter::from_fn(move || {
-        let open = rest.find("<script")?;
-        let after_tag = rest.get(open..)?;
-        let body_start = after_tag.find('>')? + 1;
-        let tag = after_tag.get(..body_start)?;
-        let body = after_tag.get(body_start..)?;
-        let body_end = body.find("</script>")?;
-        rest = body.get(body_end..)?;
-        let source_type = if tag.contains("lang=\"js\"") || tag.contains("lang='js'") {
-            SourceType::mjs()
-        } else if tag.contains("tsx") {
-            SourceType::tsx()
-        } else {
-            typescript
-        };
-        Some((body.get(..body_end)?, source_type))
+        loop {
+            let open = rest.find("<script")?;
+            let after_tag = rest.get(open + "<script".len()..)?;
+            // `<scripts>` or `<script-x>` is another element.
+            if !after_tag.starts_with(|c: char| c == '>' || c == '/' || c.is_ascii_whitespace()) {
+                rest = after_tag;
+                continue;
+            }
+            let tag_end = tag_end(after_tag)?;
+            let tag = after_tag.get(..tag_end)?;
+            let body = after_tag.get(tag_end + 1..)?;
+            let (body, next) = if tag.ends_with('/') {
+                ("", body)
+            } else {
+                let body_end = body.find("</script>")?;
+                (body.get(..body_end)?, body.get(body_end..)?)
+            };
+            rest = next;
+            let source_type = match attribute(tag, "lang") {
+                Some("js") => SourceType::mjs(),
+                Some("jsx") => SourceType::jsx(),
+                Some("tsx") => SourceType::tsx(),
+                _ => typescript,
+            };
+            return Some((body, source_type, attribute(tag, "src")));
+        }
     });
     frontmatter.into_iter().chain(blocks)
 }
 
-fn extract_script(source: &str, source_type: SourceType) -> Vec<Specifier> {
+/// Where the attributes of a tag end: the first `>` outside a quoted value, so
+/// `generic="T extends Record<string, number>"` stays inside the tag.
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (index, character) in tag.char_indices() {
+        match (quote, character) {
+            (None, '"' | '\'') => quote = Some(character),
+            (Some(open), _) if open == character => quote = None,
+            (None, '>') => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The value of attribute `name` in the attribute text of a tag; `None` without a value.
+fn attribute<'t>(tag: &'t str, name: &str) -> Option<&'t str> {
+    let mut rest = tag;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
+        if rest.is_empty() {
+            return None;
+        }
+        let name_end = rest.find(|c: char| c.is_ascii_whitespace() || c == '=' || c == '/').unwrap_or(rest.len());
+        let (key, after) = rest.split_at(name_end);
+        let after = after.trim_start();
+        let Some(value) = after.strip_prefix('=') else {
+            rest = after;
+            continue;
+        };
+        let value = value.trim_start();
+        let (found, next) = match value.chars().next() {
+            Some(quote @ ('"' | '\'')) => {
+                let inner = value.get(1..)?;
+                let end = inner.find(quote)?;
+                (inner.get(..end)?, inner.get(end + 1..)?)
+            }
+            _ => {
+                let end = value.find(|c: char| c.is_ascii_whitespace()).unwrap_or(value.len());
+                value.split_at(end)
+            }
+        };
+        if key.eq_ignore_ascii_case(name) {
+            return Some(found);
+        }
+        rest = next;
+    }
+}
+
+fn extract_script(source: &str, source_type: SourceType, bindings: bool) -> Vec<Specifier> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type)
         .with_options(ParseOptions { parse_regular_expression: false, ..ParseOptions::default() })
         .parse();
 
     let mut found = Vec::with_capacity(parsed.module_record.requested_modules.len());
+    let mut bindings = if bindings && parsed.diagnostics.is_empty() {
+        crate::bindings::requests(&parsed.program)
+    } else {
+        Default::default()
+    };
     for (request, occurrences) in &parsed.module_record.requested_modules {
         found.push(Specifier {
             request: request.as_str().into(),
             type_only: occurrences.iter().all(|occurrence| occurrence.is_type),
-            kind: Kind::Module,
+            kind: bindings.remove(request.as_str()).map(Kind::Bound).unwrap_or(Kind::Module),
         });
     }
 
-    for comment in parsed.program.comments.iter().filter(|comment| comment.is_line()) {
+    for comment in &parsed.program.comments {
         let span = comment.content_span();
-        if let Some(specifier) = source.get(span.start as usize..span.end as usize).and_then(triple_slash) {
+        let Some(text) = source.get(span.start as usize..span.end as usize) else { continue };
+        if let Some(specifier) = comment.is_line().then(|| triple_slash(text)).flatten() {
             found.push(specifier);
+        }
+        if let Some(package) = jsx_import_source(text) {
+            found.push(Specifier { request: package.into(), type_only: false, kind: Kind::JsxImportSource });
         }
     }
 
     if !parsed.diagnostics.is_empty() {
         found.push(Specifier { request: "syntax error".into(), type_only: false, kind: Kind::Unknown });
     }
-    let mut visitor = Collector { found: &mut found, source };
+    let mut visitor = Collector { found: &mut found, source, requires: Vec::new() };
     visitor.visit_program(&parsed.program);
     found
 }
@@ -143,9 +224,17 @@ fn triple_slash(text: &str) -> Option<Specifier> {
     Some(Specifier { request: request.into(), type_only: true, kind })
 }
 
+/// `@jsxImportSource preact` in a comment.
+fn jsx_import_source(comment: &str) -> Option<&str> {
+    let (_, rest) = comment.split_once("@jsxImportSource")?;
+    rest.split_whitespace().next().filter(|package| !package.starts_with('*'))
+}
+
 struct Collector<'s> {
     found: &'s mut Vec<Specifier>,
     source: &'s str,
+    /// Names bound to `createRequire(…)`, which load modules as `require` does.
+    requires: Vec<String>,
 }
 
 /// The text of a string literal, or of a template literal without substitutions.
@@ -162,7 +251,7 @@ fn argument_literal<'e>(argument: Option<&'e Argument<'_>>) -> Option<&'e str> {
     literal(argument?.as_expression()?)
 }
 
-/// A dynamic path as a glob: `` `./locales/${l}.json` `` → `./locales/*.json`,
+/// A dynamic path as a [`Kind::Context`] glob: `` `./locales/${l}.json` `` → `./locales/*.json`,
 /// `'./pages/' + name` → `./pages/*`. Only relative paths with a static directory qualify,
 /// since anything else could name any module.
 fn dynamic_glob(expression: &Expression<'_>) -> Option<String> {
@@ -230,6 +319,26 @@ fn is_import_meta(expression: &Expression<'_>, property: &str) -> bool {
     }
 }
 
+/// `createRequire(…)` or `module.createRequire(…)`.
+fn is_create_require(expression: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = expression.get_inner_expression() else { return false };
+    match call.callee.get_inner_expression() {
+        Expression::StaticMemberExpression(member) => member.property.name == "createRequire",
+        callee => callee.is_specific_id("createRequire"),
+    }
+}
+
+/// The string value of property `name` of an object literal.
+fn property<'e>(expression: Option<&'e Expression<'_>>, name: &str) -> Option<Option<&'e str>> {
+    let Expression::ObjectExpression(object) = expression?.get_inner_expression() else { return None };
+    object.properties.iter().find_map(|property| match property {
+        ObjectPropertyKind::ObjectProperty(property) if property.key.is_specific_static_name(name) => {
+            Some(literal(&property.value))
+        }
+        _ => None,
+    })
+}
+
 impl Collector<'_> {
     fn push(&mut self, request: impl Into<Box<str>>, kind: Kind) {
         self.found.push(Specifier { request: request.into(), type_only: false, kind });
@@ -275,25 +384,85 @@ impl Collector<'_> {
         }
     }
 
-    /// `import.meta.glob('./a/*.ts')`, `import.meta.glob(['./a/*', '!./a/skip.ts'])`.
+    /// `require(…)` and the functions that work like it: a literal is a request, a computed
+    /// path a context, anything else unknown.
+    fn require(&mut self, call: &CallExpression<'_>) {
+        let argument = call.arguments.first().and_then(Argument::as_expression);
+        if let Some(pattern) = argument.and_then(dynamic_glob) {
+            self.push(pattern, Kind::Context);
+        } else if let Some(request) = argument_literal(call.arguments.first()) {
+            self.push(request, Kind::Require);
+        } else {
+            self.unknown(call);
+        }
+    }
+
+    /// `import.meta.glob('./a/*.ts')`, `import.meta.glob(['./a/*', '!./a/skip.ts'], { base: './x' })`.
     /// Each call owns its exclusions so another glob or direct import can still include the same file.
+    /// A pattern no glob of ours can follow, an alias such as `@/pages/*` or a computed one, is unknown.
     fn import_meta_glob(&mut self, call: &CallExpression<'_>) {
-        let Some(argument) = call.arguments.first().and_then(Argument::as_expression) else { return };
-        let patterns: Vec<&str> = match argument.get_inner_expression() {
-            Expression::ArrayExpression(array) => {
-                array.elements.iter().filter_map(ArrayExpressionElement::as_expression).filter_map(literal).collect()
-            }
-            other => literal(other).into_iter().collect(),
+        let Some(argument) = call.arguments.first().and_then(Argument::as_expression) else {
+            return self.unknown(call);
         };
-        let excluded: Vec<String> = patterns.iter().filter_map(|p| p.strip_prefix('!').map(str::to_owned)).collect();
-        for pattern in patterns.into_iter().filter(|pattern| !pattern.starts_with('!')) {
+        let patterns: Vec<Option<&str>> = match argument.get_inner_expression() {
+            Expression::ArrayExpression(array) => {
+                array.elements.iter().map(|element| element.as_expression().and_then(literal)).collect()
+            }
+            other => vec![literal(other)],
+        };
+        let base = match property(call.arguments.get(1).and_then(Argument::as_expression), "base") {
+            Some(Some(base)) => Some(base.trim_end_matches('/')),
+            Some(None) => return self.unknown(call),
+            None => None,
+        };
+        // Vite joins `base` to the relative patterns only.
+        let based = |pattern: &str| match base {
+            Some(base) if pattern.starts_with('.') => format!("{base}/{pattern}"),
+            _ => pattern.to_owned(),
+        };
+        let followed =
+            |pattern: &str| pattern.starts_with("./") || pattern.starts_with("../") || pattern.starts_with('/');
+        let mut excluded = Vec::new();
+        let mut included = Vec::new();
+        for pattern in patterns {
+            match pattern {
+                Some(pattern) => match pattern.strip_prefix('!') {
+                    Some(negated) => excluded.push(based(negated)),
+                    None => included.push(based(pattern)),
+                },
+                None => return self.unknown(call),
+            }
+        }
+        if included.iter().chain(&excluded).any(|pattern| !followed(pattern)) {
+            return self.unknown(call);
+        }
+        for pattern in included {
             self.push(pattern, if excluded.is_empty() { Kind::Glob } else { Kind::GlobExcept(excluded.clone()) });
+        }
+    }
+
+    /// `new URL(path, import.meta.url)`: a path relative to the module unless it has a scheme
+    /// (`https:`) or is absolute, which this module cannot locate.
+    fn module_url(&mut self, it: &NewExpression<'_>) {
+        let Some(argument) = it.arguments.first().and_then(Argument::as_expression) else { return };
+        if let Some(pattern) = dynamic_glob(argument) {
+            return self.push(pattern, Kind::Context);
+        }
+        match literal(argument) {
+            Some(url) if url.starts_with('.') => self.push(url, Kind::File),
+            Some(url) if url.starts_with('/') || url.starts_with('#') || url.starts_with('?') => self.unknown(it),
+            // `lib/c.ts` is `./lib/c.ts`; a scheme comes before any `/`.
+            Some(url) if !url.split('/').next().is_some_and(|first| first.contains(':')) => {
+                self.push(format!("./{url}"), Kind::File);
+            }
+            Some(_) => {}
+            None => self.unknown(it),
         }
     }
 
     /// `require.context('./dir', recursive = true, filter)`; the filter is ignored, which can only widen the match.
     fn require_context(&mut self, call: &CallExpression<'_>) {
-        let Some(dir) = argument_literal(call.arguments.first()) else { return };
+        let Some(dir) = argument_literal(call.arguments.first()) else { return self.unknown(call) };
         let recursive = !matches!(
             call.arguments.get(1).and_then(Argument::as_expression).map(Expression::get_inner_expression),
             Some(Expression::BooleanLiteral(flag)) if !flag.value
@@ -304,23 +473,42 @@ impl Collector<'_> {
 }
 
 impl<'a> Visit<'a> for Collector<'_> {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if it.init.as_ref().is_some_and(is_create_require)
+            && let Some(binding) = it.id.get_binding_identifier()
+        {
+            self.requires.push(binding.name.as_str().to_owned());
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let callee = it.callee.get_inner_expression();
+        let aliased = self.requires.iter().any(|name| callee.is_specific_id(name.as_str()));
         if let Some(literal) = it.common_js_require() {
             if let Some(request) = literal.value.as_str() {
                 self.push(request, Kind::Require);
             }
-        } else if callee.is_specific_id("require") {
-            if let Some(pattern) = it.arguments.first().and_then(Argument::as_expression).and_then(dynamic_glob) {
-                self.push(pattern, Kind::Glob);
-            } else if let Some(request) = argument_literal(it.arguments.first()) {
+        } else if callee.is_specific_id("require")
+            || callee.is_specific_member_access("module", "require")
+            || aliased
+            || is_create_require(callee)
+        {
+            self.require(it);
+        } else if callee.is_specific_member_access("require", "resolve")
+            || self.requires.iter().any(|name| callee.is_specific_member_access(name, "resolve"))
+        {
+            if let Some(request) = argument_literal(it.arguments.first()) {
                 self.push(request, Kind::Require);
             } else {
                 self.unknown(it);
             }
-        } else if callee.is_specific_member_access("require", "resolve") {
-            if let Some(request) = argument_literal(it.arguments.first()) {
-                self.push(request, Kind::Require);
+        } else if is_import_meta(callee, "resolve") {
+            let argument = it.arguments.first().and_then(Argument::as_expression);
+            if let Some(request) = argument.and_then(literal) {
+                self.push(request, Kind::DynamicImport);
+            } else if let Some(pattern) = argument.and_then(dynamic_glob) {
+                self.push(pattern, Kind::Context);
             } else {
                 self.unknown(it);
             }
@@ -342,11 +530,8 @@ impl<'a> Visit<'a> for Collector<'_> {
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         let base_is_module_url =
             it.arguments.get(1).and_then(Argument::as_expression).is_some_and(|base| is_import_meta(base, "url"));
-        if it.callee.is_specific_id("URL")
-            && base_is_module_url
-            && let Some(request) = argument_literal(it.arguments.first()).filter(|request| request.starts_with('.'))
-        {
-            self.push(request, Kind::File);
+        if it.callee.is_specific_id("URL") && base_is_module_url {
+            self.module_url(it);
         }
         walk::walk_new_expression(self, it);
     }
@@ -355,7 +540,7 @@ impl<'a> Visit<'a> for Collector<'_> {
         if let Some(request) = literal(&it.source) {
             self.push(request, Kind::DynamicImport);
         } else if let Some(pattern) = dynamic_glob(&it.source) {
-            self.push(pattern, Kind::Glob);
+            self.push(pattern, Kind::Context);
         } else {
             self.unknown(it);
         }
@@ -388,9 +573,9 @@ mod tests {
     use super::*;
 
     fn requests(path: &str, source: &str) -> Vec<(String, bool)> {
-        let mut found: Vec<_> = extract(Path::new(path), source)
+        let mut found: Vec<_> = extract(Path::new(path), source, false)
             .into_iter()
-            .filter(|s| matches!(s.kind, Kind::Module | Kind::Require | Kind::DynamicImport))
+            .filter(|s| matches!(s.kind, Kind::Module | Kind::Bound(_) | Kind::Require | Kind::DynamicImport))
             .map(|s| (s.request.into_string(), s.type_only))
             .collect();
         found.sort();
@@ -398,7 +583,7 @@ mod tests {
     }
 
     fn of_kind(path: &str, source: &str, kind: Kind) -> Vec<String> {
-        let mut found: Vec<_> = extract(Path::new(path), source)
+        let mut found: Vec<_> = extract(Path::new(path), source, false)
             .into_iter()
             .filter(|s| s.kind == kind || (kind == Kind::Glob && matches!(s.kind, Kind::GlobExcept(_))))
             .map(|s| s.request.into_string())
@@ -496,16 +681,74 @@ mod tests {
         "#;
         assert_eq!(
             of_kind("x.ts", source, Kind::Glob),
+            ["./deep/**/*", "./icons/*", "./one/*.ts", "./routes/**/*.tsx"]
+        );
+        assert_eq!(of_kind("x.ts", source, Kind::Context), ["../a/*/*.ts", "./locales/*.json", "./pages/*"]);
+        assert_eq!(of_kind("x.ts", source, Kind::Unknown).len(), 2);
+    }
+
+    #[test]
+    fn import_meta_glob_bases_roots_and_aliases() {
+        let source = r#"
+            import.meta.glob('./*.ts', { base: './pages' })
+            import.meta.glob(['./a/*.ts', '!./a/skip.ts'], { base: '../lib/' })
+            import.meta.glob('/src/routes/*.ts')
+            import.meta.glob('@/x/*')
+            import.meta.glob(pattern)
+            import.meta.glob('./b/*', { base })
+            import.meta.glob(['./c/*', other])
+        "#;
+        assert_eq!(of_kind("x.ts", source, Kind::Glob), ["../lib/./a/*.ts", "./pages/./*.ts", "/src/routes/*.ts"]);
+        let excluded: Vec<_> = extract(Path::new("x.ts"), source, false)
+            .into_iter()
+            .filter_map(|s| match s.kind {
+                Kind::GlobExcept(excluded) => Some(excluded),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(excluded, [["../lib/./a/skip.ts"]]);
+        assert_eq!(of_kind("x.ts", source, Kind::Unknown).len(), 4);
+    }
+
+    #[test]
+    fn module_relative_requests_are_followed_or_unknown() {
+        let source = r#"
+            import { createRequire } from 'node:module'
+            const req = createRequire(import.meta.url)
+            req('./a')
+            req.resolve('./b')
+            req(name)
+            createRequire(import.meta.url)('./c')
+            module.require('./d')
+            import.meta.resolve('./e.ts')
+            import.meta.resolve(`./f/${x}.ts`)
+            import.meta.resolve(name)
+            new URL('lib/g.ts', import.meta.url)
+            new URL(`./w/${n}.ts`, import.meta.url)
+            new URL('/root.ts', import.meta.url)
+            new URL(name, import.meta.url)
+            new URL('data:text/plain,x', import.meta.url)
+        "#;
+        let names: Vec<String> = requests("x.ts", source).into_iter().map(|(request, _)| request).collect();
+        assert_eq!(names, ["./a", "./b", "./c", "./d", "./e.ts", "node:module"]);
+        assert_eq!(of_kind("x.ts", source, Kind::File), ["./lib/g.ts"]);
+        assert_eq!(of_kind("x.ts", source, Kind::Context), ["./f/*.ts", "./w/*.ts"]);
+        assert_eq!(
+            of_kind("x.ts", source, Kind::Unknown),
             [
-                "../a/*/*.ts",
-                "./deep/**/*",
-                "./icons/*",
-                "./locales/*.json",
-                "./one/*.ts",
-                "./pages/*",
-                "./routes/**/*.tsx"
+                "import.meta.resolve(name)",
+                "new URL('/root.ts', import.meta.url)",
+                "new URL(name, import.meta.url)",
+                "req(name)"
             ]
         );
+    }
+
+    #[test]
+    fn jsx_import_source_pragma() {
+        let source = "/** @jsxImportSource preact */\nexport const A = () => <div />";
+        assert_eq!(of_kind("x.tsx", source, Kind::JsxImportSource), ["preact"]);
+        assert!(of_kind("x.tsx", "// @jsxImportSource\nexport {}", Kind::JsxImportSource).is_empty());
     }
 
     #[test]
@@ -529,6 +772,13 @@ mod tests {
     fn component_script_blocks() {
         let vue = "<template><div/></template>\n<script setup lang=\"ts\">import { x } from './x'</script>\n<script>import y from './y.js'</script>";
         assert_eq!(requests("App.vue", vue), [("./x".to_owned(), false), ("./y.js".to_owned(), false)]);
+        let generic = "<script setup lang=\"ts\" generic=\"T extends Record<string, number>\">\nimport { b } from './b'\nconst x: T = {} as T\n</script>";
+        assert_eq!(requests("G.vue", generic), [("./b".to_owned(), false)]);
+        assert!(of_kind("G.vue", generic, Kind::Unknown).is_empty());
+        let external = "<template><div/></template>\n<script lang='ts' src=\"./a.ts\"></script><script src=./b.js />";
+        assert_eq!(requests("S.vue", external), [("./a.ts".to_owned(), false), ("./b.js".to_owned(), false)]);
+        let jsx = "<script setup lang=\"jsx\">\nimport { c } from './c'\nconst x = <div/>\n</script>";
+        assert!(of_kind("J.vue", jsx, Kind::Unknown).is_empty());
         let astro = "---\nimport Layout from '../layouts/Base.astro'\n---\n<Layout />";
         assert_eq!(requests("page.astro", astro), [("../layouts/Base.astro".to_owned(), false)]);
         assert!(is_parseable(Path::new("Comp.svelte")));

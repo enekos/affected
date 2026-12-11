@@ -1,0 +1,28 @@
+{
+  "description": "`import.meta.resolve('./x.ts')` is an edge.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "src/e.ts": "export const u = import.meta.resolve('./lib/b.ts')\n",
+    "src/lib/b.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/b.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "description": "`./x.mjs` from an .mts file resolves to x.mts.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "nodenext",
+        "moduleResolution": "nodenext"
+      }
+    },
+    "src/a.mts": "import { x } from './x.mjs'\nexport const a = x\n",
+    "src/x.mts": "export const x = 1\n",
+    "src/z.mts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/x.mts",
+      "content": "export const x = 2\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.mts",
+    "z": "src/z.mts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

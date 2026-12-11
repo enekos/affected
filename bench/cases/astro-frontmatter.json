@@ -1,0 +1,23 @@
+{
+  "description": "Imports in Astro frontmatter are edges.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/P.astro": "---\nimport { d } from \"./d\"\n---\n<div/>\n",
+    "src/d.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/d.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/P.astro"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

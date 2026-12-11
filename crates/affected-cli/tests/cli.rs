@@ -287,3 +287,173 @@ fn glob_entries_expand_to_one_entry_per_file() {
     assert_eq!(none.status.code(), Some(2));
     assert!(stderr(&none).contains("matches no files"));
 }
+
+/// Prints its arguments shell-quoted on one line: a portable echo for the command after `--`.
+const ECHO: [&str; 4] = ["--", "git", "rev-parse", "--sq-quote"];
+
+/// Adds `dyn.ts`, whose import the analysis cannot resolve, and leaves `lib/b.ts` changed against `HEAD`.
+fn with_uncertain_entry(repo: &Repo) {
+    repo.write("my dir/dyn.ts", "export const load = (name: string) => import(name)\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "dynamic import"]);
+    repo.write("lib/b.ts", "export const b = 3\n");
+}
+
+#[test]
+fn paths_and_runner_formats_select_uncertain_entries() {
+    let repo = Repo::new();
+    with_uncertain_entry(&repo);
+    let flags = |extra: &[&'static str]| {
+        let mut all =
+            vec!["-e", "app=app/index.ts", "-e", "dyn=my dir/dyn.ts", "-e", "other=other/index.ts", "-b", "HEAD"];
+        all.extend_from_slice(extra);
+        all
+    };
+    let out = |extra: &[&'static str]| {
+        let output = repo.run(&flags(extra));
+        assert_eq!(output.status.code(), Some(0), "{extra:?}: {}", stderr(&output));
+        stdout(&output)
+    };
+    assert_eq!(out(&["-f", "paths"]), "app/index.ts\nmy dir/dyn.ts\n");
+    assert_eq!(out(&["-f", "paths", "--no-strict"]), "app/index.ts\n");
+    assert_eq!(out(&["--names"]), "app\n", "names reports, it does not run");
+    assert_eq!(out(&["-f", "vitest"]), "--passWithNoTests\napp/index.ts\nmy dir/dyn.ts\n");
+    assert_eq!(out(&["-f", "jest", "-z"]), "--passWithNoTests\0--runTestsByPath\0app/index.ts\0my dir/dyn.ts\0");
+    assert_eq!(out(&["-f", "playwright"]), "--pass-with-no-tests\napp/index\\.ts$\nmy dir/dyn\\.ts$\n");
+    assert_eq!(out(&["--names", "-z", "--no-strict"]), "app\0");
+    assert_eq!(repo.run(&flags(&["-z"])).status.code(), Some(2), "-z needs a list format");
+    let none = repo.run(&["-e", "other=other/index.ts", "-b", "HEAD", "-f", "vitest"]);
+    assert_eq!(stdout(&none), "--passWithNoTests\n__affected_no_tests__\n");
+}
+
+#[test]
+fn a_command_runs_with_every_root_of_the_hit_entries() {
+    let repo = Repo::new();
+    let run = |extra: &[&str]| {
+        let mut all = vec!["-e", "both=app/index.ts,other/index.ts", "-e", "lone=other/index.ts", "-b", "main"];
+        all.extend_from_slice(extra);
+        repo.run(&all)
+    };
+    let output = run(&[&ECHO[..], &["x", "--file={files}", "{names}"]].concat());
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), " 'x' '--file=app/index.ts' '--file=other/index.ts' 'both'\n");
+    assert!(stderr(&output).contains("1 of 2 entries affected"), "{}", stderr(&output));
+    assert_eq!(stdout(&run(&ECHO)), " 'app/index.ts' 'other/index.ts'\n", "the files go last");
+
+    let none = repo.run(&[&["-e", "o=other/index.ts", "-b", "main"][..], &ECHO].concat());
+    assert_eq!((none.status.code(), stdout(&none)), (Some(0), String::new()));
+    assert!(stderr(&none).contains("none of 1 entries affected; skipping git"));
+
+    let exit = run(&["--", "git", "--no-such-flag"]);
+    assert_eq!(exit.status.code(), Some(129), "the command's exit code is kept");
+    let empty = run(&["--"]);
+    assert_eq!(empty.status.code(), Some(2));
+    assert!(stderr(&empty).starts_with("affected: missing command after --"));
+}
+
+#[test]
+fn a_failed_analysis_runs_everything_and_still_writes_outputs() {
+    let repo = Repo::new();
+    let file = repo.path().join("github-output");
+    let output = repo
+        .command(&args(&["-b", "no-such-ref", "--github-output", "--", "git", "rev-parse", "--sq-quote", "{names}"]))
+        .env("GITHUB_OUTPUT", &file)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), " 'app' 'other'\n");
+    assert!(stderr(&output).ends_with("affected: running everything\n"), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "affected=[\"app\",\"other\"]\nany=true\nfiles=[\"app/index.ts\",\"other/index.ts\"]\nmatrix={\"entry\":[\"app\",\"other\"]}\ncount=2\ntotal=2\n"
+    );
+    assert_eq!(repo.run(&args(&["-b", "no-such-ref"])).status.code(), Some(2), "without a command it fails");
+}
+
+#[test]
+fn github_summary_and_missing_github_files_fail_before_printing() {
+    let repo = Repo::new();
+    let file = repo.path().join("summary.md");
+    let output =
+        repo.command(&args(&["-b", "main", "--github-summary"])).env("GITHUB_STEP_SUMMARY", &file).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "### affected: 1 of 2 selected\n\n1 changed file since the fork point with `main`.\n\n| Entry | Why |\n|---|---|\n| `app` | `app/index.ts` → `app/a.ts` → `lib/b.ts` |\n"
+    );
+
+    for flag in ["--github-output", "--github-summary"] {
+        let unset = repo.command(&args(&["-b", "main", flag])).env_remove("GITHUB_STEP_SUMMARY").output().unwrap();
+        assert_eq!(unset.status.code(), Some(2));
+        assert_eq!(stdout(&unset), "", "{flag}: nothing printed before the error");
+        assert_eq!(stderr(&unset).lines().count(), 1, "{flag}: one line, no usage: {}", stderr(&unset));
+    }
+}
+
+#[test]
+fn node_only_features_are_explained() {
+    let repo = Repo::new();
+    let tests = repo.run(&["tests", "-b", "main"]);
+    assert_eq!(tests.status.code(), Some(2));
+    assert!(stderr(&tests).contains("needs the Node CLI"), "{}", stderr(&tests));
+
+    repo.write("affected.config.ts", "export default { entries: { app: 'app/index.ts' } }\n");
+    let ignored = repo.run(&["-b", "main", "--names"]);
+    assert_eq!(ignored.status.code(), Some(2));
+    assert!(
+        stderr(&ignored)
+            .starts_with("affected: ignoring affected.config.ts: this binary reads only affected.config.json")
+    );
+
+    repo.write("affected.config.json", r#"{ "entries": { "app": "app/index.ts" }, "strict": true }"#);
+    assert_eq!(stdout(&repo.run(&["-b", "main", "--names"])), "app\n");
+    assert!(stderr(&repo.run(&["-b", "main", "--names"])).is_empty(), "the JSON config wins without a note");
+    assert_eq!(
+        repo.run(&["-b", "main", "--names", "--no-config"]).status.code(),
+        Some(2),
+        "--no-config drops its entries"
+    );
+}
+
+#[test]
+fn explain_lists_every_chain_on_both_sides() {
+    let repo = Repo::new();
+    repo.write("app/index.ts", "import { a } from './c'\nexport const x = a\n");
+    repo.write("app/c.ts", "export { a } from './a'\n");
+    let text = stdout(&repo.run(&args(&["-b", "main", "-c", "lib/b.ts", "--explain", "app"])));
+    assert_eq!(
+        text,
+        "app  2 chains\n  base  app/index.ts → app/a.ts → lib/b.ts  (removed import)\n  \
+         head  app/index.ts → app/c.ts → app/a.ts → lib/b.ts\n"
+    );
+    let limited =
+        repo.run(&args(&["-b", "main", "-c", "lib/b.ts", "--explain", "app", "--explain-limit", "1", "--json"]));
+    assert_eq!(limited.status.code(), Some(0), "{}", stderr(&limited));
+    let json = stdout(&limited);
+    assert!(json.starts_with("{\n  \"entry\": \"app\",\n  \"chains\": [\n"), "{json}");
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["chains"].as_array().unwrap().len(), 2, "one per side");
+    assert_eq!(value["truncated"], false);
+
+    let unknown = repo.run(&args(&["-b", "main", "--explain", "nope"]));
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(stderr(&unknown).contains("--explain names unknown entry \"nope\""), "{}", stderr(&unknown));
+}
+
+#[test]
+fn graph_exports_dot_and_json() {
+    let repo = Repo::new();
+    let dot = stdout(&repo.run(&args(&["-b", "main", "--graph", "dot"])));
+    assert!(dot.starts_with("digraph affected {\n"), "{dot}");
+    assert!(dot.contains("[label=\"lib/b.ts\", style=filled"), "{dot}");
+    assert!(dot.ends_with("}\n"), "{dot}");
+
+    let json = stdout(&repo.run(&args(&["-b", "main", "--graph", "json"])));
+    assert!(json.starts_with("{\n  \"entries\": [\n"), "{json}");
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["nodes"][1], serde_json::json!({ "path": "app/index.ts", "kind": "entry", "changed": false }));
+    assert_eq!(
+        value["edges"][0],
+        serde_json::json!({ "from": "app/a.ts", "to": "lib/b.ts", "kind": "import", "side": "both" })
+    );
+}

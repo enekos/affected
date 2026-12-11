@@ -1,0 +1,28 @@
+{
+  "description": "`import.meta.glob('./*.ts', { base: './pages' })` resolves against `base`.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "src/e.ts": "import.meta.glob('./*.ts', { base: './pages' })\n",
+    "src/pages/one.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/pages/one.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

@@ -4,11 +4,15 @@ import { createServer } from 'node:http'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { annotations, blastRadius, formatPercent, marker, renderReport, shortfalls, upsertComment } from '../action/coverage.mjs'
+import { annotations, blastRadius, formatPercent, marker, renderReport, shortfalls, spawnCommand as actionSpawn, upsertComment } from '../action/coverage.mjs'
+import { spawnCommand } from '../src/spawn.ts'
 import type { CoverageReport } from '../src/coverage.ts'
+
+/** The suite may run inside an Action step itself (the coverage job): that step's inputs must not reach the Action under test. */
+const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('INPUT_')))
 
 const counter = (covered: number, total: number) => ({ covered, total })
 
@@ -90,6 +94,19 @@ test('a huge report folds its detail away to fit a comment', () => {
     selection: { changed: many, entries: many.map(path => entry(`${path}.test.ts`, [path], [`${path}.test.ts`, path])) } })
   assert.ok(big.length <= 65_000, String(big.length))
   assert.match(big, /\| … \| \| \| 2950 more files \|/)
+
+  // Rows too wide for fifty of them: fewer rows, and the table and footer stay whole.
+  const wide = Array.from({ length: 60 }, (_, i) => `src/${'deep/'.repeat(150)}file-${i}.ts`)
+  const ranges = Array.from({ length: 8 }, (_, i) => [i * 3 + 1, i * 3 + 1] as [number, number])
+  const cut = renderReport({ title: 'Coverage', key: 'k', minimums: {}, links, selection: undefined, version: '9.9.9',
+    coverage: { ...coverage, diff: { base: 'main', lines: counter(0, 480), unmeasured: [],
+      files: wide.map(path => ({ path, covered: 0, uncovered: ranges, partial: [], unknown: null })) } } })
+  assert.ok(cut.length <= 65_000, String(cut.length))
+  assert.doesNotMatch(cut, /cut to fit/)
+  const shown = cut.split('\n').filter(line => line.startsWith('| `src/'))
+  assert.ok(shown.length > 0 && shown.length < 50, String(shown.length))
+  assert.match(cut, new RegExp(`\\| … \\| \\| ${60 - shown.length} more files \\|`))
+  assert.match(cut, /\[affected coverage\]\(.*\) 9\.9\.9<\/sub>\n$/)
   assert.match(renderReport({ title: 'C', key: 'k', minimums: {}, coverage: undefined, selection: { changed: ['a.ts'],
     entries: Array.from({ length: 1200 }, (_, i) => entry(`t${i}.test.ts`, ['a.ts'], [`t${i}.test.ts`, 'a.ts'])) } }), /\| `a\.ts` \| 1,200 \|/)
 })
@@ -113,21 +130,54 @@ test('helpers: percentages round down, minimums, blast radius, annotations', () 
 test('the comment is updated in place, found past the first page', async () => {
   const calls: string[] = []
   const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
-  const page = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i, body: 'other' }))
+  const bot = { login: 'github-actions[bot]', type: 'Bot' }
+  const page = (n: number) => Array.from({ length: n }, (_, i) => ({ id: i, body: 'other', user: bot }))
   const fetch = async (url: string | URL | Request, init?: RequestInit) => {
     calls.push(`${init?.method ?? 'GET'} ${String(url)}`)
+    if (String(url).endsWith('/user')) return new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
     const number = new URL(String(url)).searchParams.get('page')
     if (number === '1') return reply(page(100))
-    if (number === '2') return reply([{ id: 7, body: `${marker('web')}\nold` }])
+    if (number === '2') return reply([{ id: 6, body: `${marker('web')}\nplanted`, user: { login: 'mallory', type: 'User' } },
+      { id: 7, body: `${marker('web')}\nold`, user: bot }])
     return reply({ html_url: 'https://github.com/o/r/pull/3#issuecomment-7' })
   }
   const url = await upsertComment({ api: 'https://api', repository: 'o/r', issue: 3, token: 't', key: 'web', body: 'new', fetch })
   assert.equal(url, 'https://github.com/o/r/pull/3#issuecomment-7')
   assert.deepEqual(calls, [
+    'GET https://api/user',
     'GET https://api/repos/o/r/issues/3/comments?per_page=100&page=1',
     'GET https://api/repos/o/r/issues/3/comments?per_page=100&page=2',
     'PATCH https://api/repos/o/r/issues/comments/7',
   ])
+})
+
+test('a comment someone else started with the marker is left alone', async () => {
+  const calls: string[] = []
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 })
+  const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push(`${init?.method ?? 'GET'} ${String(url)}`)
+    if (String(url).endsWith('/user')) return reply({ login: 'ci-user' })
+    if (init?.method === 'POST') return reply({ html_url: 'https://github.com/o/r/pull/3#issuecomment-9' })
+    return reply([{ id: 6, body: `${marker('web')}\nplanted`, user: { login: 'github-actions[bot]', type: 'Bot' } },
+      { id: 8, body: `${marker('web')}\nplanted`, user: { login: 'mallory', type: 'User' } }])
+  }
+  const url = await upsertComment({ api: 'https://api', repository: 'o/r', issue: 3, token: 't', key: 'web', body: 'new', fetch })
+  assert.equal(url, 'https://github.com/o/r/pull/3#issuecomment-9')
+  assert.deepEqual(calls.at(-1), 'POST https://api/repos/o/r/issues/3/comments')
+  assert.equal(marker('a --> <b>\n'), '<!-- affected-coverage:a -_ _b__ -->')
+})
+
+test('paths are escaped where they go: annotations and links', () => {
+  const odd = 'src/a,b:c%#?.ts'
+  const report: CoverageReport = { ...coverage, diff: { base: 'main', lines: counter(0, 1), unmeasured: [],
+    files: [{ path: odd, covered: 0, uncovered: [[2, 2]], partial: [], unknown: null },
+      { path: 'x\ny.ts', covered: 0, uncovered: [], partial: [], unknown: 'stale' }] } }
+  assert.deepEqual(annotations(report), [
+    '::warning file=src/a%2Cb%3Ac%25#?.ts,line=2,endLine=2,title=Not covered::Changed line no test ran',
+    '::warning file=x%0Ay.ts,title=Not covered::The coverage report describes an older version of this file',
+  ])
+  const body = renderReport({ title: 'Coverage', key: 'k', minimums: {}, links, selection: undefined, coverage: report })
+  assert.match(body, /\[L2\]\(https:\/\/github\.com\/o\/r\/blob\/abcdef0123456789\/src\/a%2Cb%3Ac%25%23%3F\.ts#L2\)/)
 })
 
 function repo(t: TestContext, files: Record<string, string>) {
@@ -185,7 +235,10 @@ test('the Action measures a run, comments on the pull request and updates the co
     request.on('end', () => {
       requests.push(`${request.method} ${request.url} ${request.headers.authorization}`)
       response.setHeader('content-type', 'application/json')
-      if (request.method === 'GET') return response.end(JSON.stringify([...comments].map(([id, text]) => ({ id, body: text }))))
+      if (request.url === '/user') return response.end(JSON.stringify({ login: 'ci-user' }))
+      if (request.method === 'GET') {
+        return response.end(JSON.stringify([...comments].map(([id, text]) => ({ id, body: text, user: { login: 'ci-user', type: 'User' } }))))
+      }
       const id = request.method === 'POST' ? comments.size + 1 : Number(request.url?.split('/').at(-1))
       comments.set(id, JSON.parse(body).body)
       response.end(JSON.stringify({ html_url: `https://github.com/o/r/pull/5#issuecomment-${id}` }))
@@ -201,7 +254,7 @@ test('the Action measures a run, comments on the pull request and updates the co
   const cli = fileURLToPath(new URL('../src/cli.ts', import.meta.url))
   const env = {
     // The nested `node --test` must not think it reports to this test runner.
-    ...process.env, NODE_TEST_CONTEXT: undefined, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_EVENT_PATH: event,
+    ...hostEnv, NODE_TEST_CONTEXT: undefined, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary, GITHUB_EVENT_PATH: event,
     GITHUB_REPOSITORY: 'o/r', GITHUB_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     AFFECTED_BIN: `${process.execPath} ${cli}`, INPUT_BASE: 'main', INPUT_FETCH: 'true', INPUT_RUN: `${process.execPath} --test`,
     INPUT_MIN_DIFF: '30', INPUT_SELECTION: 'config', INPUT_SELECTION_ARGS: '-e test/*.test.js', INPUT_TOKEN: 'secret',
@@ -215,7 +268,9 @@ test('the Action measures a run, comments on the pull request and updates the co
   assert.match(body, /The change reaches \*\*1 of 2 tests\*\* \(50\.0%\) through 1 of its 2 changed files\./)
   assert.match(body, /\| `src\/ship\.js` \| 0 ⚠️ \| never loaded · 0 \/ 1 \|/)
   assert.match(body, /<summary>Why this test<\/summary>/)
-  assert.match(body, /\[L3\]\(https:\/\/github\.com\/o\/r\/blob\/feedface00\/src\/price\.js#L3\)/)
+  // Lines are linked at the commit the diff was taken at, not the head the event names.
+  const head = git('rev-parse', 'HEAD').toString().trim()
+  assert.match(body, new RegExp(`\\[L3\\]\\(https://github\\.com/o/r/blob/${head}/src/price\\.js#L3\\)`))
   assert.match(first.stdout, /::warning file=src\/ship\.js,title=Not covered::No test loaded this file/)
   assert.match(readFileSync(output, 'utf8'), /^diff=33\.3\nlines=80\nfunctions=100\nbranches=50\ntests-hit=1\ntests-total=2\ncomment-url=https:\/\/github\.com\/o\/r\/pull\/5#issuecomment-1\n$/m)
   assert.equal(readFileSync(summary, 'utf8'), body)
@@ -225,6 +280,35 @@ test('the Action measures a run, comments on the pull request and updates the co
   assert.equal(second.code, 1, second.stdout + second.stderr)
   assert.equal(comments.size, 1)
   assert.match(comments.get(1) ?? '', /### ❌ Coverage: 33\.3% of changed lines ran/)
-  assert.deepEqual(requests.map(line => line.split(' ')[0]), ['GET', 'POST', 'GET', 'PATCH'])
+  assert.match(second.stdout, /::error title=affected::coverage of changed lines 33\.3%25 is under the minimum 90%25/)
+  assert.deepEqual(requests.map(line => line.split(' ').slice(0, 2).join(' ')),
+    ['GET /user', 'GET /repos/o/r/issues/5/comments?per_page=100&page=1', 'POST /repos/o/r/issues/5/comments',
+      'GET /user', 'GET /repos/o/r/issues/5/comments?per_page=100&page=1', 'PATCH /repos/o/r/issues/comments/1'])
   assert.ok(requests.every(line => line.endsWith('Bearer secret')))
+
+  // A failing test run shows next to a minimum it also misses, and its exit code is the step's.
+  const third = await run(process.execPath, [action], { cwd: root, env: { ...env, INPUT_MIN_DIFF: '90', INPUT_RUN: `${process.execPath} --test && exit 3` } })
+  assert.equal(third.code, 3, third.stdout + third.stderr)
+  const failed = comments.get(1) ?? ''
+  assert.match(failed, /> \[!CAUTION\]\n> The test command failed \(exit 3\)/)
+  assert.match(failed, /- Coverage of changed lines 33\.3% is under the minimum 90%/)
+})
+
+test('the Action starts the CLI without a shell, as the CLI starts commands', () => {
+  const env = { PATH: ['C:\\bin', 'C:\\node'].join(';'), PATHEXT: '.EXE;.CMD' }
+  const files = new Set([join('C:\\node', 'npx.CMD'), join('C:\\bin', 'affected.EXE'), 'C:\\node/node_modules/.bin/affected.cmd'])
+  const exists = (path: string) => files.has(path)
+  const cases: [string, string[]][] = [
+    ['npx', ['--yes', '@enekos/affected@0.6.0', 'tests', '--base', 'origin/main', 'a b', 'x&y', '"q"', 'd\\', '%PATH%']],
+    ['affected', ['--json']],
+    ['C:\\node/node_modules/.bin/affected', ['|']],
+    ['missing', ['a b']],
+  ]
+  for (const platform of ['win32', 'linux'] as const) {
+    for (const [program, args] of cases) {
+      assert.deepEqual(actionSpawn(program, args, platform, env, exists), spawnCommand(program, args, platform, env, exists), `${platform} ${program}`)
+    }
+  }
+  // PATH splits on ';' only where Windows paths resolve.
+  if (sep === '\\') assert.equal(actionSpawn('npx', ['a b'], 'win32', env, exists).file, 'cmd.exe')
 })

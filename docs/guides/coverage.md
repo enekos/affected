@@ -52,7 +52,13 @@ then coverage directories at and below the working directory.
 Raw V8 output lists everything a process loaded. Tests, mocks, config files, declaration files,
 `node_modules` and coverage directories are left out unless `--include` asks for them; `--exclude`
 removes more. Reports another tool wrote already made that choice, and only `--include` and `--exclude`
-narrow them.
+narrow them, also for the files a report names that are not on disk: by their path in the repository
+when they have one, else as the report wrote them.
+
+A report written on another checkout, such as a CI artifact, names files under that checkout's path.
+Each is matched to a file here by the longest run of trailing path components that only one file
+shares. The files matched that way give the other checkout's root away, which places the rest of that
+report's files, including one at the top of the repository whose bare name alone would be a guess.
 
 ## How V8 counts become lines
 
@@ -91,6 +97,34 @@ affected coverage --min-diff 80 -- jest --coverage --coverageReporters=json
 
 Without such a report the output names the cause instead of reporting every file as stale.
 
+### Collect once per Jest worker
+
+For Jest 30.4.2 and later in the 30.x series with the default runtime and `jest-circus`,
+`@enekos/affected/jest` can collect V8 counts for the lifetime of each worker. The runner reads
+and resets the counters at suite boundaries. The reporter pairs the ranges with Jest’s transformed
+source and source maps, then writes the usual Istanbul JSON for `affected coverage`.
+
+```js
+// jest.coverage.config.cjs
+const { project, reporter } = require('@enekos/affected/jest')
+module.exports = {
+  ...require('./jest.config.cjs'),
+  ...project,
+  collectCoverage: false,
+  coverageReporters: ['json'],
+  reporters: ['default', reporter],
+}
+```
+
+```sh
+jest --config jest.coverage.config.cjs
+affected coverage coverage/coverage-final.json --base auto
+```
+
+For multi-project runs, put `...project` in each project and the reporter in the root config.
+Transforms that rewrite code must emit source maps. Append `reporter` to any existing test reporters. Give each parallel CI job a separate coverage
+directory and pass the reports from the current run to `affected coverage` after the jobs finish.
+
 ## Coverage of a diff
 
 `--base <ref>` reports the lines changed since the fork from `<ref>`, like `affected` itself; the default
@@ -117,8 +151,11 @@ Counts recorded against one version of a file mean nothing on another. Three che
   code fails the check.
 - **Source maps**: the original source must still be the text that was compiled.
 - **Edited after recording**: a file modified after the oldest report that mentions it, where git
-  confirms a change (it differs from `HEAD`, is untracked, or a later commit touched it). A checkout or a
-  `touch` alone does not count.
+  confirms a change: it differs from `HEAD`, is untracked, or differs between `HEAD` and the commit
+  `HEAD` was at when the report was written, which the reflog tells. That covers a commit, a checkout of
+  an older commit and a pull alike. A `touch`, or a checkout that leaves the file as it was, does not
+  count. Without a reflog entry from before the report, nothing vouches for a modified file and it is
+  stale.
 
 A stale file shows in its own section with the reason. `--allow-stale` places the counts anyway.
 
@@ -145,8 +182,13 @@ To gate only the changed lines of a pull request and leave the rest of the codeb
 - A minified bundle maps back approximately: a minifier rewrites statements (`if (a) continue` into a
   conditional expression) and the arms of the rewritten code are not the arms of the source.
 - V8 keeps block counts only for functions that ran; an uncalled function is uncovered as a whole.
-- Indexed source maps (`sections`) and scripts that are not files (`eval`, `data:` URLs) are skipped.
-- An edit committed in the same second the report was written is not seen as an edit.
+- Indexed source maps (`sections`) are read as one map; one whose sections point at other maps by `url`
+  is not, and the script is measured as it is. Scripts that are not files (`eval`, `data:` URLs) are
+  skipped.
+- An edit committed, or a checkout made, in the same second the report was written is not seen as an
+  edit.
+- Percentages show one decimal rounded down, so 99.96% shows as 99.9%; minimums are held against the
+  exact value.
 - Only JavaScript and TypeScript are measured. Coverage of code that runs in a browser needs a report in
   one of the formats above.
 

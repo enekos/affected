@@ -1,0 +1,81 @@
+{
+  "description": "Every `exports` condition counts: `b` reaches its `browser` target too.",
+  "base": {
+    ".gitignore": "node_modules\n",
+    "package.json": {
+      "name": "root",
+      "type": "module",
+      "imports": {
+        "#cfg": {
+          "node": "./src/lib/cfg-node.ts",
+          "default": "./src/lib/cfg.ts"
+        }
+      },
+      "dependencies": {
+        "@acme/ui": "workspace:*",
+        "b": "workspace:*"
+      }
+    },
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "nodenext",
+        "moduleResolution": "nodenext"
+      }
+    },
+    "pkgs/ui/package.json": {
+      "name": "@acme/ui",
+      "exports": {
+        ".": {
+          "development": "./src/dev.ts",
+          "import": "./src/index.ts"
+        },
+        "./button": {
+          "types": "./src/button.d.ts",
+          "import": "./src/button.ts"
+        }
+      }
+    },
+    "pkgs/ui/src/dev.ts": "export const v = 1\n",
+    "pkgs/ui/src/index.ts": "export const v = 1\n",
+    "pkgs/ui/src/button.ts": "export const v = 1\n",
+    "pkgs/b/package.json": {
+      "name": "b",
+      "exports": {
+        ".": {
+          "browser": "./src/br.ts",
+          "default": "./src/n.ts"
+        }
+      }
+    },
+    "pkgs/b/src/br.ts": "export const v = 1\n",
+    "pkgs/b/src/n.ts": "export const v = 1\n",
+    "src/lib/cfg-node.ts": "export const v = 1\n",
+    "src/lib/cfg.ts": "export const v = 1\n",
+    "src/cfg.ts": "import '#cfg'\n",
+    "src/ui.ts": "import '@acme/ui'\n",
+    "src/button.ts": "import '@acme/ui/button'\n",
+    "src/b.ts": "import 'b'\n"
+  },
+  "symlinks": {
+    "node_modules/@acme/ui": "../../pkgs/ui",
+    "node_modules/b": "../pkgs/b"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "pkgs/b/src/br.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "cfg": "src/cfg.ts",
+    "ui": "src/ui.ts",
+    "button": "src/button.ts",
+    "b": "src/b.ts"
+  },
+  "expect": {
+    "hit": [
+      "b"
+    ]
+  }
+}

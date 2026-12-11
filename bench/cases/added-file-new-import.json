@@ -1,0 +1,33 @@
+{
+  "description": "A new file imported by an edited module selects through the head graph.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/a.ts": "import { m } from './mid'\nexport const a = m\n",
+    "src/mid.ts": "export const m = 1\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "add",
+      "path": "src/new.ts",
+      "content": "export const n = 1\n"
+    },
+    {
+      "op": "edit",
+      "path": "src/mid.ts",
+      "content": "export { n as m } from './new'\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "description": "`new URL('lib/c.ts', import.meta.url)` (no leading ./) is an edge.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "src/e.ts": "new Worker(new URL('lib/c.ts', import.meta.url))\n",
+    "src/lib/c.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/c.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

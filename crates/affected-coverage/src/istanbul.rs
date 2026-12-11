@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -19,8 +19,17 @@ use crate::v8::{Context, Ingested};
 struct Position {
     #[serde(default)]
     line: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "istanbul_column")]
     column: Option<u32>,
+}
+
+// v8-to-istanbul can report -1 for an unknown column at a mapped range boundary.
+// Keep the line and its execution counts, as for a position with an omitted column.
+fn istanbul_column<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
+    match Option::<i64>::deserialize(input)? {
+        None | Some(-1) => Ok(None),
+        Some(value) => u32::try_from(value).map(Some).map_err(serde::de::Error::custom),
+    }
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -73,6 +82,9 @@ struct FileCoverage<'a> {
     input_source_map: Option<&'a RawValue>,
 }
 
+/// A source an entry is about, the directory its name is relative to, and its counts.
+type Named = (String, PathBuf, Positional);
+
 pub(crate) fn ingest(file: &Path, context: &Context<'_>) -> Ingested {
     let failed = |message: String| Ingested { warnings: vec![message], ..Ingested::default() };
     let text = match fs::read_to_string(file) {
@@ -85,25 +97,41 @@ pub(crate) fn ingest(file: &Path, context: &Context<'_>) -> Ingested {
     };
     let directory = file.parent().unwrap_or(Path::new("."));
     let entries: Vec<_> = entries.into_iter().collect();
-    entries
+    let entries: Vec<Result<Vec<Named>, String>> = entries
         .par_iter()
         .map(|(key, raw)| {
-            let mut ingested = Ingested::default();
             let Ok(coverage) = serde_json::from_str::<FileCoverage<'_>>(raw.get()) else {
-                ingested.warnings.push(format!("{}: '{key}' is not an Istanbul file entry", file.display()));
-                return ingested;
+                return Err(format!("{}: '{key}' is not an Istanbul file entry", file.display()));
             };
             let name = coverage.path.as_deref().unwrap_or(key);
-            for (name, positional) in read(&coverage, name) {
-                let base = Path::new(name.as_ref()).parent().filter(|parent| parent.is_absolute()).unwrap_or(directory);
-                if let Some(path) = locate(&name, base, context) {
-                    let evidence = Evidence { positional: Some(positional), ..Evidence::default() };
-                    ingested.evidence.entry(path).or_default().merge(evidence);
-                }
-            }
-            ingested
+            Ok(read(&coverage, name)
+                .into_iter()
+                .map(|(name, positional)| {
+                    let base =
+                        Path::new(name.as_ref()).parent().filter(|parent| parent.is_absolute()).unwrap_or(directory);
+                    let base = base.to_owned();
+                    (name.into_owned(), base, positional)
+                })
+                .collect())
         })
-        .reduce(Ingested::default, Ingested::merge)
+        .collect();
+    let mut ingested = Ingested::default();
+    let mut records = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => records.extend(entry),
+            Err(warning) => ingested.warnings.push(warning),
+        }
+    }
+    // One report, one root: the files it names are found together.
+    let names: Vec<(&str, &Path)> = records.iter().map(|(name, base, _)| (name.as_str(), base.as_path())).collect();
+    let located = locate(&names, context);
+    for ((_, _, positional), path) in records.into_iter().zip(located) {
+        let Some(path) = path else { continue };
+        let evidence = Evidence { positional: Some(positional), ..Evidence::default() };
+        ingested.evidence.entry(path).or_default().merge(evidence);
+    }
+    ingested
 }
 
 /// Sends positions in compiled code back to where they came from.

@@ -1,0 +1,28 @@
+{
+  "description": "Imports in a Svelte `<script lang=\"ts\">` block are edges.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/App.svelte": "<script lang=\"ts\">\n  import { x } from \"./x\"\n</script>\n<p>{x}</p>\n",
+    "src/x.ts": "export const x = 1\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/x.ts",
+      "content": "export const x = 2\n"
+    }
+  ],
+  "entries": {
+    "app": "src/App.svelte",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "app"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

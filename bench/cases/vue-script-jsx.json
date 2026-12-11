@@ -1,0 +1,23 @@
+{
+  "description": "A Vue `<script setup lang=\"jsx\">` block parses its imports.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/J.vue": "<script setup lang=\"jsx\">\nimport { c } from \"./c\"\nconst x = <div/>\n</script>\n",
+    "src/c.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/c.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/J.vue"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

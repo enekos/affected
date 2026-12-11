@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::evidence::{Branch, Evidence, Positional};
@@ -20,25 +21,57 @@ pub(crate) fn ingest(file: &Path, context: &Context<'_>) -> Ingested {
         }
     };
     let directory = file.parent().unwrap_or(Path::new("."));
-    for (name, positional) in parse(&text) {
-        let Some(path) = locate(&name, directory, context) else { continue };
+    let records = parse(&text);
+    let names: Vec<(&str, &Path)> = records.iter().map(|(name, _)| (name.as_str(), directory)).collect();
+    let located = locate(&names, context);
+    for ((_, positional), path) in records.into_iter().zip(located) {
+        let Some(path) = path else { continue };
         let evidence = Evidence { positional: Some(positional), ..Evidence::default() };
         ingested.evidence.entry(path).or_default().merge(evidence);
     }
     ingested
 }
 
-/// The file a report names, or the name itself when no such file exists. `None` when the
-/// user's filters leave it out.
-pub(crate) fn locate(name: &str, directory: &Path, context: &Context<'_>) -> Option<PathBuf> {
-    let name = crate::paths::from_url(name)?;
-    match context.resolver.resolve(&name, directory) {
-        Some(path) => {
-            let kept = context.resolver.relative(&path).is_none_or(|relative| context.scope.allows(&relative));
-            kept.then_some(path)
-        }
-        None => Some(name),
-    }
+/// The files the names in one report are about, each written relative to its directory: a file
+/// that exists, else the name itself. `None` for a name that is not a path, or one the user's
+/// filters leave out, found or not.
+///
+/// A report written on another machine names its files under that machine's checkout. The names
+/// found by their tails give its root away, which places the rest, a file at the top of the
+/// repository included, whose bare name alone would be a guess.
+pub(crate) fn locate(names: &[(&str, &Path)], context: &Context<'_>) -> Vec<Option<PathBuf>> {
+    let resolver = context.resolver;
+    let read: Vec<Option<(PathBuf, Option<PathBuf>)>> = names
+        .par_iter()
+        .map(|(name, directory)| {
+            let name = crate::paths::from_url(name)?;
+            let found = resolver.resolve(&name, directory);
+            Some((name, found))
+        })
+        .collect();
+    let mut roots: Vec<PathBuf> =
+        read.iter().flatten().filter_map(|(name, found)| resolver.root_of(name, found.as_deref()?)).collect();
+    roots.sort_unstable();
+    roots.dedup();
+    read.into_iter()
+        .map(|entry| {
+            let (name, found) = entry?;
+            match found.or_else(|| resolver.under(&name, &roots)) {
+                Some(path) => {
+                    let kept = resolver.relative(&path).is_none_or(|relative| context.scope.allows(&relative));
+                    kept.then_some(path)
+                }
+                None => {
+                    let shown = name
+                        .is_absolute()
+                        .then(|| resolver.relative(&crate::paths::normalize(&name)))
+                        .flatten()
+                        .unwrap_or_else(|| name.to_string_lossy().replace('\\', "/"));
+                    context.scope.allows(shown.trim_start_matches("./")).then_some(name)
+                }
+            }
+        })
+        .collect()
 }
 
 /// One record per `SF:`; a file named twice gives two records.

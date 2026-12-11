@@ -3,9 +3,12 @@
 // pull request comment up to date with both. Inputs arrive as INPUT_* variables; see coverage/action.yml.
 // Plain JavaScript: it runs on whatever Node the workflow set up.
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { append, cli, code, commandData, commandProperty, commentTag, details, parseJson, plural, real, spawnCommand, upsertOwnComment, words } from './github.mjs'
+
+export { spawnCommand }
 
 /**
  * @typedef {import('../src/coverage.ts').CoverageReport} CoverageReport
@@ -36,9 +39,12 @@ const EMPTY_REPORT = '(empty-report)'
 /** Expected with Jest and Vitest, and says nothing about the numbers. */
 const READ_WARNING = /^Node's own coverage holds nothing that matches the files here: read the reports/
 
-/** @param {string} key */
+/**
+ * The comment's first line, by which the next run finds it. The key cannot end the HTML comment early.
+ * @param {string} key
+ */
 export function marker(key) {
-  return `<!-- affected-coverage:${key} -->`
+  return commentTag('affected-coverage', key)
 }
 
 /** @param {CoverageCounter | undefined | null} counter */
@@ -74,22 +80,14 @@ function lineCount(ranges) {
   return ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0)
 }
 
-/** @param {string} text */
-function code(text) {
-  return '`' + text.replace(/`/g, "'").replace(/\|/g, '\\|').replace(/\n/g, ' ') + '`'
-}
-
-/** @param {number} count @param {string} one @param {string} [many] */
-function plural(count, one, many = `${one}s`) {
-  return `${count.toLocaleString('en-US')} ${count === 1 ? one : many}`
-}
-
 /** @param {Links | undefined} links @param {string} path @param {number} start @param {number} [end] */
 function lineLink(links, path, start, end = start) {
   const label = start === end ? `L${start}` : `L${start}–${end}`
   if (!links) return label
   const anchor = start === end ? `L${start}` : `L${start}-L${end}`
-  return `[${label}](${links.server}/${links.repository}/blob/${links.sha}/${encodeURI(path)}#${anchor})`
+  // Each segment whole: `#` and `?` are file name characters here, not the URL's.
+  const href = path.split('/').map(encodeURIComponent).join('/')
+  return `[${label}](${links.server}/${links.repository}/blob/${links.sha}/${href}#${anchor})`
 }
 
 /** @param {Links | undefined} links @param {string} path @param {readonly LineRange[]} ranges */
@@ -211,8 +209,8 @@ function totalsTable({ coverage, minimums }) {
   return lines.join('\n')
 }
 
-/** @param {ReportInput} input */
-function radiusSection(input) {
+/** @param {ReportInput} input @param {number} [listed] how many changed files get a row */
+function radiusSection(input, listed = FILE_ROWS) {
   const { selection, selectionError, coverage, prefix = '' } = input
   const lines = ['#### Blast radius', '']
   if (selection) {
@@ -230,26 +228,22 @@ function radiusSection(input) {
     const tests = Boolean(selection)
     lines.push('', tests ? '| Changed file | Tests | Changed lines ran | Not run |' : '| Changed file | Changed lines ran | Not run |',
       tests ? '|---|--:|--:|---|' : '|---|--:|---|')
-    for (const row of rows.slice(0, FILE_ROWS)) {
+    for (const row of rows.slice(0, listed)) {
       // A changed file with code that no test reaches is the finding worth seeing first.
       const reach = row.tests === 0 && row.missing ? '0 ⚠️' : row.tests?.toLocaleString('en-US') ?? ''
       lines.push(tests
         ? `| ${code(row.path)} | ${reach} | ${row.measured || '—'} | ${row.cell} |`
         : `| ${code(row.path)} | ${row.measured || '—'} | ${row.cell} |`)
     }
-    if (rows.length > FILE_ROWS) lines.push(tests ? `| … | | | ${rows.length - FILE_ROWS} more files |` : `| … | | ${rows.length - FILE_ROWS} more files |`)
+    const more = rows.length - Math.min(rows.length, listed)
+    if (more) lines.push(tests ? `| … | | | ${more} more files |` : `| … | | ${more} more files |`)
   }
   if (selection && coverage?.diff) {
-    const listed = new Set(rows.map(row => row.path))
-    const rest = selection.changed.filter(path => !listed.has(fromRoot(prefix, path))).length
+    const inTable = new Set(rows.map(row => row.path))
+    const rest = selection.changed.filter(path => !inTable.has(fromRoot(prefix, path))).length
     if (rest) lines.push('', `${plural(rest, 'other changed file')}: no test reaches ${rest === 1 ? 'it' : 'them'} and no report measures ${rest === 1 ? 'it' : 'them'}.`)
   }
   return lines.join('\n')
-}
-
-/** @param {string} summary @param {string} body */
-function details(summary, body) {
-  return `<details><summary>${summary}</summary>\n\n${body}\n\n</details>`
 }
 
 /** @param {ReportInput} input */
@@ -314,18 +308,25 @@ export function renderReport(input) {
     const short = shortfalls(input.coverage, input.minimums)
     if (short.length) required.push(short.map(text => `- ${text[0]?.toUpperCase()}${text.slice(1)}`).join('\n'))
   }
-  required.push(totalsTable(input), radiusSection(input))
+  required.push(totalsTable(input))
   const optional = [whySection(input), uncalledSection(input), notesSection(input)]
   if (input.mermaid && input.mermaid.length < GRAPH_LIMIT) optional.splice(1, 0, details('Impact diagram', input.mermaid.trim()))
   const tail = footer(input)
   const join = (/** @type {string[]} */ parts) => parts.filter(Boolean).join('\n\n') + '\n'
-  let body = join([...required, ...optional, tail])
-  // Fold away detail from the end until it fits.
+  let listed = FILE_ROWS
+  let body = join([...required, radiusSection(input, listed), ...optional, tail])
+  // Fold away detail from the end, then list fewer files, until it fits.
   while (body.length > COMMENT_LIMIT && optional.length) {
     optional.pop()
-    body = join([...required, ...optional, tail])
+    body = join([...required, radiusSection(input, listed), ...optional, tail])
   }
-  return body.length > COMMENT_LIMIT ? body.slice(0, COMMENT_LIMIT - 40) + '\n\n…cut to fit a comment.\n' : body
+  while (body.length > COMMENT_LIMIT && listed > 0) {
+    listed = Math.floor(listed / 2)
+    body = join([...required, radiusSection(input, listed), tail])
+  }
+  if (body.length <= COMMENT_LIMIT) return body
+  const cut = '\n\n…cut to fit a comment.\n\n'
+  return body.slice(0, Math.max(0, COMMENT_LIMIT - cut.length - tail.length - 1)) + cut + tail + '\n'
 }
 
 /**
@@ -338,56 +339,27 @@ export function annotations(coverage) {
     const message = file.unknown === 'never-loaded' ? 'No test loaded this file'
       : file.unknown === 'stale' ? 'The coverage report describes an older version of this file'
         : undefined
+    const path = commandProperty(file.path)
     if (message) {
-      lines.push(`::warning file=${file.path},title=Not covered::${message}`)
+      lines.push(`::warning file=${path},title=Not covered::${message}`)
       continue
     }
     for (const [start, end] of file.uncovered) {
-      lines.push(`::warning file=${file.path},line=${start},endLine=${end},title=Not covered::Changed ${start === end ? 'line' : 'lines'} no test ran`)
+      lines.push(`::warning file=${path},line=${start},endLine=${end},title=Not covered::Changed ${start === end ? 'line' : 'lines'} no test ran`)
     }
   }
   return lines
 }
 
 /**
- * Updates this key's comment on the pull request, or adds it.
+ * Updates this key's comment on the pull request, or adds it. Only a comment the token's own identity
+ * wrote counts: anyone can start a comment with the marker.
  * @param {{ api: string, repository: string, issue: number, token: string, key: string, body: string,
  *   fetch?: typeof globalThis.fetch }} options
  * @returns {Promise<string>} the comment's URL
  */
-export async function upsertComment({ api, repository, issue, token, key, body, fetch = globalThis.fetch }) {
-  const headers = {
-    accept: 'application/vnd.github+json',
-    authorization: `Bearer ${token}`,
-    'content-type': 'application/json',
-    'user-agent': 'enekos/affected',
-    'x-github-api-version': '2022-11-28',
-  }
-  /** @param {string} url @param {RequestInit} [init] */
-  const call = async (url, init) => {
-    const response = await fetch(url, { ...init, headers })
-    if (!response.ok) throw new Error(`${init?.method ?? 'GET'} ${url}: ${response.status} ${await response.text()}`)
-    return /** @type {Promise<any>} */ (response.json())
-  }
-  const tag = marker(key)
-  /** @type {{ id: number } | undefined} */
-  let existing
-  // Past 50 pages of 100, add a new comment rather than page on.
-  for (let page = 1; !existing && page <= 50; page++) {
-    /** @type {{ id: number, body?: string }[]} */
-    const comments = await call(`${api}/repos/${repository}/issues/${issue}/comments?per_page=100&page=${page}`)
-    existing = comments.find(comment => comment.body?.startsWith(tag))
-    if (comments.length < 100) break
-  }
-  const comment = existing
-    ? await call(`${api}/repos/${repository}/issues/comments/${existing.id}`, { method: 'PATCH', body: JSON.stringify({ body }) })
-    : await call(`${api}/repos/${repository}/issues/${issue}/comments`, { method: 'POST', body: JSON.stringify({ body }) })
-  return comment.html_url
-}
-
-/** @param {string | undefined} text */
-function words(text) {
-  return (text ?? '').split(/\s+/).filter(Boolean)
+export function upsertComment({ key, ...options }) {
+  return upsertOwnComment({ ...options, tag: marker(key) })
 }
 
 /** @param {string | undefined} text @param {string} name */
@@ -396,47 +368,6 @@ function minimum(text, name) {
   const value = Number(text.replace(/%$/, ''))
   if (!(value >= 0 && value <= 100)) throw new Error(`${name} takes a percentage from 0 to 100, not '${text}'`)
   return value
-}
-
-/** @param {string} text */
-function parseJson(text) {
-  try {
-    return text.trim() ? JSON.parse(text) : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * @param {string[]} command
- * @param {string[]} args
- * @param {{ stderr?: boolean }} [options]
- */
-function cli(command, args, { stderr = true } = {}) {
-  const [program, ...rest] = command
-  if (!program) throw new Error('no affected command')
-  return spawnSync(program, [...rest, ...args], {
-    encoding: 'utf8',
-    maxBuffer: 1 << 30,
-    stdio: ['inherit', 'pipe', stderr ? 'inherit' : 'pipe'],
-    // Windows resolves npx to a .cmd shim, which only a shell can start.
-    shell: process.platform === 'win32',
-  })
-}
-
-/** @param {string} variable @param {string} text */
-function append(variable, text) {
-  const file = process.env[variable]
-  if (file) appendFileSync(file, text)
-}
-
-/** @param {string} path */
-function real(path) {
-  try {
-    return realpathSync(path)
-  } catch {
-    return path
-  }
 }
 
 async function main() {
@@ -469,33 +400,33 @@ async function main() {
     selection = result.status === 0 ? parseJson(result.stdout) : undefined
     if (!selection) {
       selectionError = (result.stderr || result.error?.message || `exit ${result.status}`).trim().split('\n')[0]
-      console.log(`::warning title=affected::the blast radius failed: ${selectionError}`)
+      console.log(`::warning title=affected::${commandData(`the blast radius failed: ${selectionError}`)}`)
     } else if (env.INPUT_GRAPH !== 'false') {
       const graph = cli(affected, [...args, '--graph', 'mermaid'], { stderr: false })
       if (graph.status === 0) mermaid = graph.stdout
     }
   }
 
+  // The minimums are held here, so the exit code is the test command's alone.
   const coverageArgs = ['coverage', '--json', '--base', base, '--committed', ...words(env.INPUT_COVERAGE_ARGS)]
-  if (minimums.diff !== undefined) coverageArgs.push('--min-diff', String(minimums.diff))
-  if (minimums.lines !== undefined) coverageArgs.push('--min-lines', String(minimums.lines))
-  if (minimums.functions !== undefined) coverageArgs.push('--min-functions', String(minimums.functions))
-  if (minimums.branches !== undefined) coverageArgs.push('--min-branches', String(minimums.branches))
   if (env.INPUT_RUN) coverageArgs.push('--', 'bash', '-c', env.INPUT_RUN)
   else coverageArgs.push(...words(env.INPUT_REPORTS))
   const measured = cli(affected, coverageArgs)
   /** @type {CoverageReport | undefined} */
   const coverage = parseJson(measured.stdout)
   const code = measured.status ?? 1
+  const short = coverage ? shortfalls(coverage, minimums) : []
   let failure
   if (!coverage) {
     failure = code === 0 ? 'affected coverage printed no report.' : `${env.INPUT_RUN ? 'The test command' : 'affected coverage'} failed (exit ${code}) before a report was written. See the job log.`
-  } else if (code !== 0 && !shortfalls(coverage, minimums).length) {
-    failure = `The test command failed (exit ${code}). The numbers cover the tests that ran.`
+  } else if (code !== 0) {
+    failure = `${env.INPUT_RUN ? 'The test command' : 'affected coverage'} failed (exit ${code}). The numbers cover the tests that ran.`
   }
+  for (const text of short) console.log(`::error title=affected::${commandData(text)}`)
 
   const event = env.GITHUB_EVENT_PATH ? parseJson(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) : undefined
-  const sha = event?.pull_request?.head?.sha ?? env.GITHUB_SHA
+  // The commit the diff was taken at: on a pull request, the merge commit, not the branch's head.
+  const sha = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() || env.GITHUB_SHA
   const links = env.GITHUB_REPOSITORY && sha
     ? { server: env.GITHUB_SERVER_URL || 'https://github.com', repository: env.GITHUB_REPOSITORY, sha }
     : undefined
@@ -518,7 +449,7 @@ async function main() {
       console.log(`affected: comment ${url}`)
     } catch (error) {
       // A pull request from a fork gets a read-only token: the report stays in the job summary.
-      console.log(`::warning title=affected::could not comment on #${issue}: ${error instanceof Error ? error.message : String(error)}`)
+      console.log(`::warning title=affected::${commandData(`could not comment on #${issue}: ${error instanceof Error ? error.message : String(error)}`)}`)
     }
   }
 
@@ -536,12 +467,12 @@ async function main() {
     `tests-total=${radius?.total ?? ''}`,
     `comment-url=${url}`,
   ].join('\n') + '\n')
-  process.exitCode = coverage ? code : code || 1
+  process.exitCode = coverage ? code || (short.length ? 1 : 0) : code || 1
 }
 
 if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
   main().catch(error => {
-    console.log(`::error title=affected::${error instanceof Error ? error.message : String(error)}`)
+    console.log(`::error title=affected::${commandData(error instanceof Error ? error.message : String(error))}`)
     process.exitCode = 2
   })
 }

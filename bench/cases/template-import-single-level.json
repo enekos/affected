@@ -1,0 +1,28 @@
+{
+  "description": "A template-literal dynamic import matches one directory level.",
+  "base": {
+    "tsconfig.json": "{}\n",
+    "src/a.ts": "export const load = (l: string) => import(`./locales/${l}.json`)\n",
+    "src/locales/de.json": "{}\n",
+    "src/z.ts": "export const z = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/locales/de.json",
+      "content": "{\"hi\":\"hallo\"}\n"
+    }
+  ],
+  "entries": {
+    "a": "src/a.ts",
+    "z": "src/z.ts"
+  },
+  "expect": {
+    "hit": [
+      "a"
+    ],
+    "notHit": [
+      "z"
+    ]
+  }
+}

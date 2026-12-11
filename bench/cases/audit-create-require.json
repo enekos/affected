@@ -1,0 +1,28 @@
+{
+  "description": "`createRequire(import.meta.url)` then `req('./x')` is an edge.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "esnext",
+        "moduleResolution": "bundler"
+      }
+    },
+    "src/e.ts": "import { createRequire } from 'node:module'\nconst req = createRequire(import.meta.url)\nreq('./lib/a')\n",
+    "src/lib/a.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/a.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}

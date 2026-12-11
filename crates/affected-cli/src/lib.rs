@@ -3,13 +3,14 @@
 
 pub mod args;
 mod base;
+pub mod command;
 pub mod config;
 pub mod render;
 
 use std::path::{Path, PathBuf};
 
-use affected_core::{Entry, Options, TraceEdge};
-pub use args::{Args, Changed, Command, EntrySpec, USAGE, is_glob};
+use affected_core::{Entry, KeepGraphs, Options, TraceEdge};
+pub use args::{Args, Changed, Command, EntrySpec, Format, Graph, USAGE, is_glob};
 pub use base::detect_base;
 pub use config::Config;
 
@@ -49,8 +50,9 @@ impl std::fmt::Debug for Context<'_> {
 /// Merges the config with the flags into analysis options.
 ///
 /// Flags win: `--entry` replaces a config entry of the same name (inputs included) or adds
-/// one, `--input` and `--global` add to the config's, and `--base`, `--strict` and
-/// `--types`/`--no-types` override its defaults.
+/// one, `--input` and `--global` add to the config's, and `--base`, `--strict`, `--no-strict` and
+/// `--types`/`--no-types` override its defaults. A command or a format that selects files to run
+/// turns strict on unless `--no-strict` is given.
 ///
 /// # Errors
 ///
@@ -114,7 +116,9 @@ pub fn options(args: &Args, config: Option<Config>, context: Context<'_>) -> Res
         .uncommitted(!args.committed)
         .types(args.types.or(config.types).unwrap_or(true))
         .globals(globals);
-    options.strict = args.strict || config.strict.unwrap_or(false);
+    // A selection that runs something includes what the analysis could not rule out.
+    let runs = args.command.is_some() || args.format().runs();
+    options.strict = !args.no_strict && (args.strict || config.strict.unwrap_or(false) || runs);
     options.links = config.links;
     options.repos = config.repos;
     if let Some(trace) = &args.trace {
@@ -134,6 +138,15 @@ pub fn options(args: &Args, config: Option<Config>, context: Context<'_>) -> Res
     }
     if let Some(changed) = changed {
         options = options.changed(changed);
+    }
+    if let Some(name) = &args.explain {
+        if !options.entries.iter().any(|(entry, _)| entry == name) {
+            return Err(Error::Usage(format!("--explain names unknown entry \"{name}\"")));
+        }
+        options = options.graphs(KeepGraphs::Entries(vec![name.clone()]));
+    }
+    if matches!(args.graph, Some(Graph::Dot | Graph::Json)) {
+        options = options.graphs(KeepGraphs::All);
     }
     Ok(options)
 }

@@ -1,0 +1,95 @@
+{
+  "description": "A lockfile bump of a transitive dependency selects entries that import it undeclared (hoisted) or through its parent.",
+  "base": {
+    ".gitignore": "node_modules\n",
+    "package.json": {
+      "name": "root",
+      "dependencies": {
+        "parent": "^1.0.0"
+      }
+    },
+    "tsconfig.json": "{}\n",
+    "package-lock.json": {
+      "name": "root",
+      "lockfileVersion": 3,
+      "requires": true,
+      "packages": {
+        "": {
+          "name": "root",
+          "dependencies": {
+            "parent": "^1.0.0"
+          }
+        },
+        "node_modules/parent": {
+          "version": "1.0.0",
+          "resolved": "x",
+          "integrity": "a",
+          "dependencies": {
+            "hoisted": "^1.0.0"
+          }
+        },
+        "node_modules/hoisted": {
+          "version": "1.0.0",
+          "resolved": "x1.0.0",
+          "integrity": "b1.0.0"
+        }
+      }
+    },
+    "node_modules/parent/package.json": {
+      "name": "parent",
+      "version": "1.0.0",
+      "main": "i.js"
+    },
+    "node_modules/parent/i.js": "\n",
+    "node_modules/hoisted/package.json": {
+      "name": "hoisted",
+      "version": "1.0.0",
+      "main": "i.js"
+    },
+    "node_modules/hoisted/i.js": "\n",
+    "src/direct.ts": "import 'parent'\n",
+    "src/phantom.ts": "import 'hoisted'\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "package-lock.json",
+      "content": {
+        "name": "root",
+        "lockfileVersion": 3,
+        "requires": true,
+        "packages": {
+          "": {
+            "name": "root",
+            "dependencies": {
+              "parent": "^1.0.0"
+            }
+          },
+          "node_modules/parent": {
+            "version": "1.0.0",
+            "resolved": "x",
+            "integrity": "a",
+            "dependencies": {
+              "hoisted": "^1.0.0"
+            }
+          },
+          "node_modules/hoisted": {
+            "version": "1.1.0",
+            "resolved": "x1.1.0",
+            "integrity": "b1.1.0"
+          }
+        }
+      }
+    }
+  ],
+  "entries": {
+    "direct": "src/direct.ts",
+    "phantom": "src/phantom.ts"
+  },
+  "expect": {
+    "hit": [
+      "direct",
+      "phantom"
+    ]
+  }
+}

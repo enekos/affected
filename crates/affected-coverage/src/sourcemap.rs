@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 
 use serde::Deserialize;
-use serde::de::IgnoredAny;
+
+use rustc_hash::FxHashMap;
 
 use crate::text::{NONE, to_u32};
 
@@ -17,8 +18,23 @@ struct Raw<'a> {
     sources_content: Vec<Option<Cow<'a, str>>>,
     #[serde(borrow, default)]
     mappings: Cow<'a, str>,
-    #[serde(default)]
-    sections: Option<IgnoredAny>,
+    #[serde(borrow, default)]
+    sections: Option<Vec<Section<'a>>>,
+}
+
+/// A part of an indexed map: a flat map placed at an offset in the generated code.
+#[derive(Deserialize)]
+struct Section<'a> {
+    offset: Offset,
+    /// Absent when the section points at a map by `url` instead.
+    #[serde(borrow, default)]
+    map: Option<Box<Raw<'a>>>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+struct Offset {
+    line: u32,
+    column: u32,
 }
 
 /// Lines are 0-based and columns count UTF-16 units, as the format does.
@@ -41,14 +57,25 @@ pub(crate) struct SourceMap {
 }
 
 impl SourceMap {
-    /// `None` for anything that is not a flat map with at least one mapping; indexed maps
-    /// (`sections`) are not read.
+    /// `None` for anything that is not a map with at least one mapping. An indexed map
+    /// (`sections`) reads as one flat map; one that points at its parts by `url` is not read.
     pub(crate) fn parse(json: &str) -> Option<Self> {
         let raw: Raw<'_> = serde_json::from_str(json).ok()?;
-        if raw.sections.is_some() {
-            return None;
+        let mut flat = Flat::default();
+        match raw.sections {
+            Some(sections) => {
+                for section in sections {
+                    let map = section.map?;
+                    // Sections nest one level only.
+                    if map.sections.is_some() {
+                        return None;
+                    }
+                    flat.add(&map, section.offset);
+                }
+            }
+            None => flat.add(&raw, Offset { line: 0, column: 0 }),
         }
-        let mut mappings = decode(&raw.mappings, to_u32(raw.sources.len()));
+        let Flat { sources, contents, mut mappings, .. } = flat;
         if mappings.is_empty() {
             return None;
         }
@@ -57,20 +84,6 @@ impl SourceMap {
         }
         let mut by_source: Vec<u32> = (0..to_u32(mappings.len())).collect();
         by_source.sort_by_key(|at| mappings.get(*at as usize).map(|mapping| (mapping.source, mapping.original)));
-        let root = raw.source_root.as_deref().unwrap_or("");
-        let sources = raw
-            .sources
-            .iter()
-            .map(|source| {
-                let source = source.as_deref().unwrap_or("");
-                if root.is_empty() || source.starts_with('/') || source.contains("://") {
-                    source.to_owned()
-                } else {
-                    format!("{}/{source}", root.trim_end_matches('/'))
-                }
-            })
-            .collect();
-        let contents = raw.sources_content.into_iter().map(|content| content.map(Cow::into_owned)).collect();
         Some(Self { sources, contents, mappings, by_source })
     }
 
@@ -95,6 +108,57 @@ impl SourceMap {
         let after = self.mappings.partition_point(|mapping| mapping.generated <= (line, column));
         let mapping = self.mappings.get(after.checked_sub(1)?)?;
         (mapping.generated.0 == line).then_some(mapping)
+    }
+}
+
+/// Maps read so far, as one: a source named by two sections is one source.
+#[derive(Default)]
+struct Flat {
+    sources: Vec<String>,
+    contents: Vec<Option<String>>,
+    mappings: Vec<Mapping>,
+    indexes: FxHashMap<String, u32>,
+}
+
+impl Flat {
+    fn add(&mut self, raw: &Raw<'_>, offset: Offset) {
+        let root = raw.source_root.as_deref().unwrap_or("");
+        let indexes: Vec<u32> = raw
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(at, source)| {
+                let source = source.as_deref().unwrap_or("");
+                let name = if root.is_empty() || source.starts_with('/') || source.contains("://") {
+                    source.to_owned()
+                } else {
+                    format!("{}/{source}", root.trim_end_matches('/'))
+                };
+                let content = raw.sources_content.get(at).cloned().flatten().map(Cow::into_owned);
+                let next = to_u32(self.sources.len());
+                let index = *self.indexes.entry(name.clone()).or_insert(next);
+                if index == next {
+                    self.sources.push(name);
+                    self.contents.push(content);
+                } else if let Some(slot) = self.contents.get_mut(index as usize).filter(|slot| slot.is_none()) {
+                    *slot = content;
+                }
+                index
+            })
+            .collect();
+        let decoded = decode(&raw.mappings, to_u32(indexes.len()));
+        self.mappings.extend(decoded.into_iter().filter_map(|mapping| {
+            let column = if mapping.generated.0 == 0 {
+                offset.column.checked_add(mapping.generated.1)?
+            } else {
+                mapping.generated.1
+            };
+            Some(Mapping {
+                generated: (offset.line.checked_add(mapping.generated.0)?, column),
+                source: *indexes.get(mapping.source as usize)?,
+                original: mapping.original,
+            })
+        }));
     }
 }
 
@@ -230,8 +294,34 @@ mod tests {
     }
 
     #[test]
-    fn indexed_and_empty_maps_are_refused() {
+    fn an_indexed_map_reads_as_one_flat_map() {
+        let first: serde_json::Value =
+            serde_json::from_str(&map(&["a.ts"], &[&[[0, 0, 0, 0]], &[[2, 0, 1, 2]]])).unwrap();
+        let second: serde_json::Value =
+            serde_json::from_str(&map(&["b.ts", "a.ts"], &[&[[0, 0, 4, 0], [3, 1, 7, 1]]])).unwrap();
+        let json = serde_json::json!({ "version": 3, "sections": [
+            { "offset": { "line": 0, "column": 0 }, "map": first },
+            { "offset": { "line": 10, "column": 5 }, "map": second },
+        ] })
+        .to_string();
+        let map = SourceMap::parse(&json).expect("indexed map");
+        assert_eq!(map.sources, ["a.ts", "b.ts"]);
+        let back = map.original(1, 2).expect("first section");
+        assert_eq!((back.source, back.original), (0, (1, 2)));
+        // The first line of a section is offset by its column too.
+        let back = map.original(10, 5).expect("second section");
+        assert_eq!((back.source, back.original), (1, (4, 0)));
+        let back = map.original(10, 8).expect("a source both sections name");
+        assert_eq!((back.source, back.original), (0, (7, 1)));
+        assert_eq!(map.generated(1, (4, 0), (4, 9)), Some((10, 5)));
+    }
+
+    #[test]
+    fn empty_and_unreadable_maps_are_refused() {
         assert!(SourceMap::parse(r#"{"version":3,"sections":[]}"#).is_none());
+        assert!(
+            SourceMap::parse(r#"{"version":3,"sections":[{"offset":{"line":0,"column":0},"url":"a.map"}]}"#).is_none()
+        );
         assert!(SourceMap::parse(r#"{"version":3,"sources":["a"],"mappings":""}"#).is_none());
         assert!(SourceMap::parse("not json").is_none());
     }

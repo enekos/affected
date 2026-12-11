@@ -1,0 +1,28 @@
+{
+  "description": "`./util.js` resolves to util.ts.",
+  "base": {
+    "tsconfig.json": {
+      "compilerOptions": {
+        "module": "nodenext",
+        "moduleResolution": "nodenext"
+      }
+    },
+    "src/e.ts": "export * from './lib/util.js'\n",
+    "src/lib/util.ts": "export const v = 1\n"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "src/lib/util.ts",
+      "content": "export const v = 2\n"
+    }
+  ],
+  "entries": {
+    "e": "src/e.ts"
+  },
+  "expect": {
+    "hit": [
+      "e"
+    ]
+  }
+}
