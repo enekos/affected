@@ -12,7 +12,7 @@ const jest = require.resolve('jest/bin/jest')
 const plugin = require('@enekos/affected/jest')
 
 test('Jest worker collection preserves TypeScript coverage across suites, resets and workers', t => {
-  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'affected-jest-')))
+  const cwd = realpathSync.native(mkdtempSync(join(tmpdir(), 'affected-jest-')))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const source = join(cwd, 'choose.ts')
   writeFileSync(source, 'type Value = number\n')
