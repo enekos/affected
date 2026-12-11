@@ -97,6 +97,34 @@ affected coverage --min-diff 80 -- jest --coverage --coverageReporters=json
 
 Without such a report the output names the cause instead of reporting every file as stale.
 
+### Collect once per Jest worker
+
+For Jest 30.4.2 and later in the 30.x series with the default runtime and `jest-circus`,
+`@enekos/affected/jest` can collect V8 counts for the lifetime of each worker. The runner reads
+and resets the counters at suite boundaries. The reporter pairs the ranges with Jest’s transformed
+source and source maps, then writes the usual Istanbul JSON for `affected coverage`.
+
+```js
+// jest.coverage.config.cjs
+const { project, reporter } = require('@enekos/affected/jest')
+module.exports = {
+  ...require('./jest.config.cjs'),
+  ...project,
+  collectCoverage: false,
+  coverageReporters: ['json'],
+  reporters: ['default', reporter],
+}
+```
+
+```sh
+jest --config jest.coverage.config.cjs
+affected coverage coverage/coverage-final.json --base auto
+```
+
+For multi-project runs, put `...project` in each project and the reporter in the root config.
+Append `reporter` to any existing test reporters. Give each parallel CI job a separate coverage
+directory and pass the reports from the current run to `affected coverage` after the jobs finish.
+
 ## Coverage of a diff
 
 `--base <ref>` reports the lines changed since the fork from `<ref>`, like `affected` itself; the default

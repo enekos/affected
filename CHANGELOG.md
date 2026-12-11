@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Add `@enekos/affected/jest` to collect V8 coverage once per Jest worker and report the results against original source locations.
+
 ## [0.6.0] - 2026-12-09
 
 - `--explain <entry>` (both CLIs) lists every import chain from an entry to the changed files, not only the shortest: shortest first, on head and on the fork point (a base-only chain is a removed import), at most `--explain-limit` (20) per changed file and side, with `truncated` saying when more exist. `--json` prints `{ entry, chains: [{ side, files }], truncated }`. The API takes `explain: true | names` and `explainLimit`, and `r.explain(name)` returns the same object; the Rust core has `Options::graphs` and `Report::explain`.

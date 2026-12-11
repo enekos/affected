@@ -36,7 +36,8 @@
       "types": "./dist/playwright.d.ts",
       "default": "./dist/playwright.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./jest": "./jest/index.cjs"
   },
   "bin": {
     "affected": "./dist/cli.js"
@@ -47,7 +48,8 @@
     "native.d.cts",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "jest"
   ],
   "engines": {
     "node": ">=20"
@@ -78,10 +80,21 @@
     "@napi-rs/cli": "3.11.1",
     "@playwright/test": "1.65.1",
     "@types/node": "^24.19.4",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "jest": "30.4.2",
+    "@swc/jest": "0.2.39",
+    "@swc/core": "1.16.20"
   },
   "packageManager": "pnpm@10.34.9",
   "publishConfig": {
     "access": "public"
+  },
+  "peerDependencies": {
+    "jest": ">=30.4.2 <31"
+  },
+  "peerDependenciesMeta": {
+    "jest": {
+      "optional": true
+    }
   }
 }
