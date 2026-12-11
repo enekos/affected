@@ -10,9 +10,9 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, BindingPattern, Class, ClassType, ConditionalExpression, Declaration,
     ExportDefaultDeclarationKind, Expression, Function, IfStatement, LogicalExpression, MethodDefinition,
-    ModuleDeclaration, ObjectProperty, PropertyDefinition, PropertyKey, Statement, StaticBlock, SwitchStatement,
-    TSAsExpression, TSSatisfiesExpression, TSTypeAnnotation, TSTypeAssertion, TSTypeParameterDeclaration,
-    TSTypeParameterInstantiation, VariableDeclarator,
+    ModuleDeclaration, ObjectMethodKind, ObjectMethodProperty, ObjectProperty, PropertyDefinition, PropertyKey,
+    Statement, StaticBlock, SwitchStatement, TSAsExpression, TSSatisfiesExpression, TSTypeAnnotation, TSTypeAssertion,
+    TSTypeParameterDeclaration, TSTypeParameterInstantiation, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -694,8 +694,16 @@ impl<'a> Visit<'a> for Collector {
 
     fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
         self.visit_property_key(&it.key);
-        self.name_function(key_name(&it.key), &it.value, it.method.then_some(it.span));
+        self.name_function(key_name(&it.key), &it.value, None);
         self.visit_expression(&it.value);
+        self.pending = None;
+    }
+
+    fn visit_object_method_property(&mut self, it: &ObjectMethodProperty<'a>) {
+        self.visit_property_key(&it.key);
+        let span = (it.kind == ObjectMethodKind::Method).then_some(it.span);
+        self.pending = Some(Pending { name: key_name(&it.key), span });
+        self.visit_function(&it.value, ScopeFlags::Function);
         self.pending = None;
     }
 
@@ -937,5 +945,35 @@ mod tests {
         assert!(!syntax.parsed);
         assert_eq!((syntax.has_code(1), syntax.has_code(2)), (true, false));
         assert!(executable(&syntax).is_empty());
+    }
+
+    #[test]
+    fn object_members_name_functions_and_start_them_where_they_did() {
+        let source = "const o = {\n  plain: function () {},\n  m() {},\n  async am() {},\n  *gen() {},\n  get g() { return 1 },\n  set s(v) {},\n  [k]() {},\n  'str'() {},\n  nested: { inner() {} },\n}\n";
+        let syntax = syntax(source);
+        let starts: Vec<(&str, &str)> = syntax
+            .units
+            .iter()
+            .filter(|unit| unit.function != crate::text::NONE)
+            .map(|unit| {
+                let name = &*syntax.functions[unit.function as usize].name;
+                let text = source.get(unit.start as usize..).unwrap_or_default();
+                (name, text.split(['\n', '{']).next().unwrap_or_default())
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                ("plain", "function () "),
+                ("m", "m() "),
+                ("am", "async am() "),
+                ("gen", "*gen() "),
+                ("g", "() "),
+                ("s", "(v) "),
+                ("(anonymous)", "[k]() "),
+                ("str", "'str'() "),
+                ("inner", "inner() "),
+            ]
+        );
     }
 }
