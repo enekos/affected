@@ -202,6 +202,14 @@ jobs:
       # Node 20 cannot strip types: smoke-test the compiled package and CLI instead.
       - run: node test/smoke.mjs
         if: matrix.node == 20
+      # The Jest collector extends Jest internals: also test the oldest Jest its peer range allows.
+      - name: Jest collector on the oldest supported Jest
+        if: matrix.target == 'x86_64-unknown-linux-gnu' && matrix.node == 24
+        run: |
+          floor=$(node -p "require('./package.json').peerDependencies.jest.match(/>=\\s*(\\S+)/)[1]")
+          pnpm add --save-dev "jest@$floor"
+          test "$(node -p "require('jest/package.json').version")" = "$floor"
+          node --test test/jest-coverage.test.ts
 
   test-musl:
     name: test (x86_64-unknown-linux-musl, alpine)
