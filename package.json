@@ -84,9 +84,9 @@
     "@playwright/test": "1.65.1",
     "@types/node": "^24.19.4",
     "typescript": "7.0.2",
-    "jest": "30.4.2",
+    "jest": "30.5.2",
     "@swc/jest": "0.2.39",
-    "@swc/core": "1.16.20"
+    "@swc/core": "1.16.30"
   },
   "packageManager": "pnpm@10.34.9",
   "publishConfig": {
