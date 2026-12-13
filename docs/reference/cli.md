@@ -195,7 +195,7 @@ Each [GitHub release](https://github.com/enekos/affected/releases) has `affected
 
 ```sh
 # Linux x64, any distribution
-version=0.6.0
+version=0.7.0
 curl -fsSLO "https://github.com/enekos/affected/releases/download/v$version/affected-x86_64-unknown-linux-musl.tar.gz"
 curl -fsSL "https://github.com/enekos/affected/releases/download/v$version/affected-x86_64-unknown-linux-musl.tar.gz.sha256" | sha256sum -c
 tar -xzf affected-x86_64-unknown-linux-musl.tar.gz affected && sudo mv affected /usr/local/bin/

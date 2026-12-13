@@ -6,8 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
 - Add `@enekos/affected/jest` to collect V8 coverage once per Jest worker and report the results against original source locations.
 - Read Jest Istanbul reports that use `-1` for an unknown source-map column without dropping the containing file.
+- Update oxc to 0.162. Object methods, getters and setters keep the function names and start positions they had in coverage reports.
+- CI tests the Jest collector on the newest Jest 30 and on 30.4.2, the oldest its peer range allows.
 
 ## [0.6.0] - 2026-12-09
 
@@ -126,7 +130,8 @@ First release.
 - CLI `--json`, `--names`, `--github-output`, `--exit-code`, stdin changed lists.
 - Prebuilt binaries for macOS (arm64, x64), Linux (x64, arm64; glibc and musl) and Windows x64.
 
-[Unreleased]: https://github.com/enekos/affected/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/enekos/affected/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/enekos/affected/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/enekos/affected/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/enekos/affected/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/enekos/affected/compare/v0.3.0...v0.4.0
