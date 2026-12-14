@@ -143,6 +143,31 @@ fn a_deleted_file_reached_only_at_the_fork_point_hits() {
 }
 
 #[test]
+fn a_submodule_bump_hits_every_file_imported_from_it() {
+    let lib = Repo::new(&[("index.ts", "export const x = 1")]);
+    let repo = Repo::new(&[
+        ("app/tsconfig.json", &tsconfig(r#""src""#)),
+        ("app/src/index.ts", "import { x } from '../../vendor/lib/index'"),
+        ("other/tsconfig.json", &tsconfig(r#""src""#)),
+        ("other/src/index.ts", "export const y = 1"),
+    ]);
+    let source = lib.path().to_string_lossy().replace('\\', "/");
+    repo.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", &source, "vendor/lib"]);
+    repo.commit("add submodule");
+    repo.branch("bump");
+    let identity = ["-c", "user.email=test@localhost", "-c", "user.name=Test"];
+    fs::write(repo.path().join("vendor/lib/index.ts"), "export const x = 2").unwrap();
+    repo.git(&[&["-C", "vendor/lib"][..], &identity, &["commit", "-qam", "bump"]].concat());
+    repo.commit("bump submodule");
+
+    let report = repo.analyze(config("app/tsconfig.json"));
+    assert_eq!(report.hits, ["vendor/lib"]);
+    assert_eq!(report.chain, ["app/src/index.ts", "vendor/lib/index.ts", "vendor/lib"]);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert!(!repo.analyze(config("other/tsconfig.json")).is_hit());
+}
+
+#[test]
 fn follows_tsconfig_paths_and_package_imports_with_custom_conditions() {
     let repo = Repo::new(&[
         (

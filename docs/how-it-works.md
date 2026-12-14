@@ -100,6 +100,11 @@ in `why`.
   package's resolutions also hits its `link:` dependents. Settings, overrides, patches, an unknown format
   version, Yarn classic (v1, which records no peer or workspace information) and Bun lockfiles select
   every entry.
+- **Submodules**: a diff that moves a submodule pointer lists only the submodule's directory, so that
+  directory counts as every file below it changed: an entry reaching any of them is hit, with the
+  submodule as the changed input. Both graphs read submodule files from its checkout, since the base
+  revision's objects do not hold them; a submodule that is not checked out leaves its imports
+  unresolved, which is reported as a diagnostic.
 
 ## Limits
 

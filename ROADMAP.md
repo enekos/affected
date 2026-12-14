@@ -136,7 +136,7 @@ The same graph decides more than which unit tests to run. Each item brings a new
 Missing evidence is "unknown", never "unaffected". These items gate the "missed 0" claim in 0.3.
 
 - [x] Diagnose path-casing mismatches on case-insensitive filesystems.
-- [ ] Submodules: a gitlink change counts as everything below it changed.
+- [x] Submodules: a gitlink change counts as everything below it changed.
 - [ ] Blobless clones (`filter: blob:none`): prefetch the base blobs in one batch.
 - [x] Resolve workspaces from the base revision's `pnpm-workspace.yaml` / `workspaces`, not from head's
       `node_modules`.

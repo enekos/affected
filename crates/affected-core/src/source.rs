@@ -155,6 +155,9 @@ struct TreeIndex {
     blobs: FxHashMap<PathBuf, Box<str>>,
     dirs: FxHashSet<PathBuf>,
     links: FxHashMap<PathBuf, PathBuf>,
+    /// Submodule paths. Their files live in another repository's objects, so they are read
+    /// from the submodule's checkout; a changed gitlink counts every file below it changed.
+    gitlinks: FxHashSet<PathBuf>,
     /// Paths whose working-tree contents differ from this revision; the rest are read from disk.
     differs: FxHashSet<PathBuf>,
     objects: Option<CatFile>,
@@ -168,6 +171,7 @@ impl GitTree {
         dirs.insert(git.root().to_path_buf());
         let objects = git.cat_file();
         let mut links = FxHashMap::default();
+        let mut gitlinks = FxHashSet::default();
         for blob in git.ls_tree(revision)? {
             let absolute = git.root().join(&blob.path);
             if blob.link {
@@ -186,10 +190,15 @@ impl GitTree {
                 }
                 parent = dir.parent();
             }
-            blobs.insert(absolute, blob.oid);
+            if blob.gitlink {
+                dirs.insert(absolute.clone());
+                gitlinks.insert(absolute);
+            } else {
+                blobs.insert(absolute, blob.oid);
+            }
         }
         let objects = Some(objects);
-        Ok(Self(Arc::new(TreeIndex { root: git.root().to_path_buf(), blobs, dirs, links, differs, objects })))
+        Ok(Self(Arc::new(TreeIndex { root: git.root().to_path_buf(), blobs, dirs, links, gitlinks, differs, objects })))
     }
 
     fn follow(&self, path: &Path) -> io::Result<PathBuf> {
@@ -213,6 +222,14 @@ impl GitTree {
     fn not_found(path: &Path) -> io::Error {
         io::Error::new(io::ErrorKind::NotFound, path.display().to_string())
     }
+
+    /// Whether `path` is read from the working tree: an installed package, or a submodule
+    /// file this repository's objects do not hold. A file the checkout lacks fails to
+    /// resolve and is reported as unknown.
+    fn on_disk(&self, path: &Path) -> bool {
+        is_installed(path)
+            || (!self.0.gitlinks.is_empty() && path.ancestors().any(|part| self.0.gitlinks.contains(part)))
+    }
 }
 
 /// Installed packages are not in git. Paths through `node_modules` are read from the
@@ -229,12 +246,13 @@ impl FileSystem for GitTree {
             blobs: FxHashMap::default(),
             dirs: FxHashSet::default(),
             links: FxHashMap::default(),
+            gitlinks: FxHashSet::default(),
             differs: FxHashSet::default(),
             objects: None,
         }))
     }
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        if is_installed(path) {
+        if self.on_disk(path) {
             return fs::read(path);
         }
         let owned = self.follow(path)?;
@@ -250,7 +268,7 @@ impl FileSystem for GitTree {
         String::from_utf8(self.read(path)?).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
     fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {
-        if is_installed(path) {
+        if self.on_disk(path) {
             return Disk::new().metadata(path);
         }
         let owned = self.follow(path)?;
@@ -264,7 +282,7 @@ impl FileSystem for GitTree {
         }
     }
     fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
-        if is_installed(path) {
+        if self.on_disk(path) {
             return Disk::new().symlink_metadata(path);
         }
         if self.0.links.contains_key(path) {
@@ -273,13 +291,13 @@ impl FileSystem for GitTree {
         self.metadata(path)
     }
     fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
-        if is_installed(path) {
+        if self.on_disk(path) {
             return Disk::new().read_link(path);
         }
         self.0.links.get(path).cloned().ok_or_else(|| ResolveError::from(Self::not_found(path)))
     }
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        if is_installed(path) {
+        if self.on_disk(path) {
             return Disk::new().canonicalize(path);
         }
         self.metadata(path)?;

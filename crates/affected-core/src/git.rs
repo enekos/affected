@@ -17,6 +17,8 @@ pub(crate) struct TreeBlob {
     pub path: PathBuf,
     pub oid: Box<str>,
     pub link: bool,
+    /// A submodule pointer: `oid` names a commit of another repository, not a blob.
+    pub gitlink: bool,
 }
 
 impl Git {
@@ -173,7 +175,7 @@ impl Git {
         self.paths(&output.stdout)
     }
 
-    /// Every blob in `revision` as (repository-relative path, object id).
+    /// Every blob and gitlink in `revision` as (repository-relative path, object id).
     pub(crate) fn ls_tree(&self, revision: &str) -> Result<Vec<TreeBlob>, Error> {
         let output = self.run(&["ls-tree", "-r", "-z", "--full-tree", revision])?;
         let mut blobs = Vec::new();
@@ -186,8 +188,9 @@ impl Git {
             let (Some(mode), Some(kind), Some(object)) = (fields.next(), fields.next(), fields.next()) else {
                 continue;
             };
-            if kind == "blob" {
-                blobs.push(TreeBlob { path: path.into(), oid: object.into(), link: mode == "120000" });
+            if kind == "blob" || kind == "commit" {
+                let (link, gitlink) = (mode == "120000", kind == "commit");
+                blobs.push(TreeBlob { path: path.into(), oid: object.into(), link, gitlink });
             }
         }
         Ok(blobs)
