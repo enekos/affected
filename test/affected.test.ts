@@ -29,32 +29,32 @@ function repo(t: TestContext, files: Record<string, string>) {
 }
 
 const app = {
-  'jobs/tsconfig.json': '{ "include": ["prompts"] }',
-  'jobs/prompts/index.ts': "export * from './build.js'",
-  'jobs/prompts/build.ts': "import { limit } from '../limits.js'\nexport const build = () => limit",
-  'jobs/limits.ts': 'export const limit = 1',
+  'api/tsconfig.json': '{ "include": ["src"] }',
+  'api/src/index.ts': "export * from './build.js'",
+  'api/src/build.ts': "import { limit } from '../config.js'\nexport const build = () => limit",
+  'api/config.ts': 'export const limit = 1',
   'web/main.ts': "import './view'",
   'web/view.ts': 'export {}',
 }
 
 test('reports which entries a diff reaches and why', t => {
   const { root, write } = repo(t, app)
-  write({ 'jobs/limits.ts': 'export const limit = 2' })
+  write({ 'api/config.ts': 'export const limit = 2' })
   const result = affected({
     cwd: root,
-    entries: { jobs: 'jobs/tsconfig.json', web: ['web/main.ts'] },
+    entries: { api: 'api/tsconfig.json', web: ['web/main.ts'] },
     base: 'main',
   })
-  assert.deepEqual(result.hit, ['jobs'])
+  assert.deepEqual(result.hit, ['api'])
   assert.equal(result.any, true)
   assert.equal(result.has('web'), false)
-  assert.deepEqual(result.why('jobs'), ['jobs/prompts/build.ts', 'jobs/limits.ts'])
+  assert.deepEqual(result.why('api'), ['api/src/build.ts', 'api/config.ts'])
   assert.equal(result.why('web'), undefined)
-  assert.deepEqual(result.changed, ['jobs/limits.ts'])
+  assert.deepEqual(result.changed, ['api/config.ts'])
   assert.deepEqual(result.entry('web').files, ['web/main.ts', 'web/view.ts'])
   assert.equal(
     result.toString(),
-    'jobs  ← jobs/limits.ts  via jobs/prompts/build.ts\nweb  unaffected',
+    'api  ← api/config.ts  via api/src/build.ts\nweb  unaffected',
   )
   // @ts-expect-error entry names are checked at compile time
   assert.throws(() => result.has('jbos'), /Unknown entry "jbos"/)
@@ -78,22 +78,22 @@ test('the CLI prints one line per entry and signals hits through the exit code',
   write({ 'web/view.ts': 'export const v = 1' })
   const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' })
 
-  const human = run('-e', 'jobs=jobs/tsconfig.json', '-e', 'web=web/main.ts', '-b', 'main', '--exit-code')
+  const human = run('-e', 'api=api/tsconfig.json', '-e', 'web=web/main.ts', '-b', 'main', '--exit-code')
   assert.equal(human.status, 0)
-  assert.equal(human.stdout, 'jobs  unaffected\nweb  ← web/view.ts  via web/main.ts\n')
+  assert.equal(human.stdout, 'api  unaffected\nweb  ← web/view.ts  via web/main.ts\n')
 
   const json = JSON.parse(run('-e', 'web=web/main.ts', '-b', 'main', '--json').stdout)
   assert.deepEqual(json.entries[0].hits, ['web/view.ts'])
 
-  const none = run('-e', 'jobs=jobs/tsconfig.json', '-c', 'README.md', '--exit-code')
+  const none = run('-e', 'api=api/tsconfig.json', '-c', 'README.md', '--exit-code')
   assert.equal(none.status, 1)
 
-  const stdin = spawnSync(process.execPath, [cli, '-e', 'jobs=jobs/tsconfig.json', '-c', '-'], {
+  const stdin = spawnSync(process.execPath, [cli, '-e', 'api=api/tsconfig.json', '-c', '-'], {
     cwd: root,
     encoding: 'utf8',
-    input: 'jobs/limits.ts\n',
+    input: 'api/config.ts\n',
   })
-  assert.match(stdin.stdout, /^jobs {2}← jobs\/limits\.ts/)
+  assert.match(stdin.stdout, /^api {2}← api\/config\.ts/)
 
   const usage = run('-b', 'main')
   assert.equal(usage.status, 2)
@@ -101,16 +101,16 @@ test('the CLI prints one line per entry and signals hits through the exit code',
 })
 
 test('inputs and globals hit entries no import reaches', t => {
-  const { root, write } = repo(t, { ...app, 'jobs/templates/mail.hbs': 'hi', 'pnpm-lock.yaml': 'v1' })
-  write({ 'jobs/templates/mail.hbs': 'hello' })
-  const entries = { jobs: { from: 'jobs/tsconfig.json', inputs: ['jobs/templates/**'] }, web: 'web/main.ts' } as const
+  const { root, write } = repo(t, { ...app, 'api/templates/mail.hbs': 'hi', 'pnpm-lock.yaml': 'v1' })
+  write({ 'api/templates/mail.hbs': 'hello' })
+  const entries = { api: { from: 'api/tsconfig.json', inputs: ['api/templates/**'] }, web: 'web/main.ts' } as const
   const result = affected({ cwd: root, entries, base: 'main' })
-  assert.deepEqual(result.hit, ['jobs'])
-  assert.deepEqual(result.why('jobs'), ['jobs/templates/mail.hbs'])
+  assert.deepEqual(result.hit, ['api'])
+  assert.deepEqual(result.why('api'), ['api/templates/mail.hbs'])
 
   write({ 'pnpm-lock.yaml': 'v2' })
   const all = affected({ cwd: root, entries, base: 'main', globals: ['pnpm-lock.yaml'] })
-  assert.deepEqual(all.hit, ['jobs', 'web'])
+  assert.deepEqual(all.hit, ['api', 'web'])
 })
 
 test("base 'auto' follows the CI's pull request target", () => {
@@ -139,17 +139,17 @@ test('the CLI lists hit names and writes GitHub outputs', t => {
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output } })
 
-  const names = run('-e', 'jobs=jobs/tsconfig.json', '-e', 'web=web/main.ts', '-b', 'main', '--names', '--github-output')
+  const names = run('-e', 'api=api/tsconfig.json', '-e', 'web=web/main.ts', '-b', 'main', '--names', '--github-output')
   assert.equal(names.stdout, 'web\n')
   assert.equal(readFileSync(output, 'utf8'),
     'affected=["web"]\nany=true\nfiles=["web/main.ts"]\nmatrix={"entry":["web"]}\ncount=1\ntotal=2\n')
 
-  const global = run('-e', 'jobs=jobs/tsconfig.json', '-b', 'main', '-g', 'global.yml', '--names')
-  assert.equal(global.stdout, 'jobs\n')
+  const global = run('-e', 'api=api/tsconfig.json', '-b', 'main', '-g', 'global.yml', '--names')
+  assert.equal(global.stdout, 'api\n')
 
-  const input = run('-e', 'jobs=jobs/tsconfig.json', '-b', 'main', '-i', 'jobs=web/**', '--names')
-  assert.equal(input.stdout, 'jobs\n')
-  assert.match(run('-e', 'jobs=jobs/tsconfig.json', '-b', 'main', '-i', 'nope=x').stderr, /unknown entry "nope"/)
+  const input = run('-e', 'api=api/tsconfig.json', '-b', 'main', '-i', 'api=web/**', '--names')
+  assert.equal(input.stdout, 'api\n')
+  assert.match(run('-e', 'api=api/tsconfig.json', '-b', 'main', '-i', 'nope=x').stderr, /unknown entry "nope"/)
 })
 
 test('strict selection and revision-specific trace explanations', async t => {
