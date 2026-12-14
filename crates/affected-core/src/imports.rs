@@ -399,7 +399,8 @@ impl Collector<'_> {
 
     /// `import.meta.glob('./a/*.ts')`, `import.meta.glob(['./a/*', '!./a/skip.ts'], { base: './x' })`.
     /// Each call owns its exclusions so another glob or direct import can still include the same file.
-    /// A pattern no glob of ours can follow, an alias such as `@/pages/*` or a computed one, is unknown.
+    /// An alias such as `@/pages/*` is mapped through tsconfig `paths` when resolved; a computed
+    /// pattern is unknown.
     fn import_meta_glob(&mut self, call: &CallExpression<'_>) {
         let Some(argument) = call.arguments.first().and_then(Argument::as_expression) else {
             return self.unknown(call);
@@ -420,8 +421,6 @@ impl Collector<'_> {
             Some(base) if pattern.starts_with('.') => format!("{base}/{pattern}"),
             _ => pattern.to_owned(),
         };
-        let followed =
-            |pattern: &str| pattern.starts_with("./") || pattern.starts_with("../") || pattern.starts_with('/');
         let mut excluded = Vec::new();
         let mut included = Vec::new();
         for pattern in patterns {
@@ -432,9 +431,6 @@ impl Collector<'_> {
                 },
                 None => return self.unknown(call),
             }
-        }
-        if included.iter().chain(&excluded).any(|pattern| !followed(pattern)) {
-            return self.unknown(call);
         }
         for pattern in included {
             self.push(pattern, if excluded.is_empty() { Kind::Glob } else { Kind::GlobExcept(excluded.clone()) });
@@ -707,7 +703,10 @@ mod tests {
             import.meta.glob('./b/*', { base })
             import.meta.glob(['./c/*', other])
         "#;
-        assert_eq!(of_kind("x.ts", source, Kind::Glob), ["../lib/./a/*.ts", "./pages/./*.ts", "/src/routes/*.ts"]);
+        assert_eq!(
+            of_kind("x.ts", source, Kind::Glob),
+            ["../lib/./a/*.ts", "./pages/./*.ts", "/src/routes/*.ts", "@/x/*"]
+        );
         let excluded: Vec<_> = extract(Path::new("x.ts"), source, false)
             .into_iter()
             .filter_map(|s| match s.kind {
@@ -716,7 +715,7 @@ mod tests {
             })
             .collect();
         assert_eq!(excluded, [["../lib/./a/skip.ts"]]);
-        assert_eq!(of_kind("x.ts", source, Kind::Unknown).len(), 4);
+        assert_eq!(of_kind("x.ts", source, Kind::Unknown).len(), 3);
     }
 
     #[test]

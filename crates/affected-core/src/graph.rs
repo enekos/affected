@@ -557,8 +557,8 @@ impl<'c, S: Source> Walker<'c, S> {
                         self.resolve_path(&path, &mut deps.files);
                     }
                 }
-                Kind::Glob => self.resolve_glob(dir, request, &[], deps),
-                Kind::GlobExcept(excluded) => self.resolve_glob(dir, request, excluded, deps),
+                Kind::Glob => self.resolve_glob(context, file, request, &[], deps),
+                Kind::GlobExcept(excluded) => self.resolve_glob(context, file, request, excluded, deps),
                 Kind::Context => self.resolve_context(dir, request, deps),
             }
             if !self.parses.bindings {
@@ -783,18 +783,48 @@ impl<'c, S: Source> Walker<'c, S> {
         }
     }
 
-    fn resolve_glob(&self, dir: &Path, pattern: &str, excluded: &[String], deps: &mut Dependencies) {
-        let mut project = None;
-        let mut anchored = |pattern: &str| match pattern.strip_prefix('/') {
-            Some(rest) => {
-                project.get_or_insert_with(|| self.project_dir(dir)).join(rest).to_string_lossy().into_owned()
+    /// `/src/…` is relative to the project, `./…` to the file; anything else is an alias the
+    /// governing tsconfig's `paths` (or `baseUrl`) maps, to every target it lists.
+    fn glob_patterns(&self, context: &Context, file: &Path, pattern: &str) -> Option<Vec<String>> {
+        let dir = file.parent().unwrap_or(&self.root);
+        if let Some(rest) = pattern.strip_prefix('/') {
+            return Some(vec![self.project_dir(dir).join(rest).to_string_lossy().into_owned()]);
+        }
+        if pattern.starts_with("./") || pattern.starts_with("../") {
+            return Some(vec![pattern.to_owned()]);
+        }
+        let resolver = self.resolver(context, Mode { require: false, types: false });
+        let tsconfig = resolver.find_tsconfig(file).ok().flatten()?;
+        let targets = tsconfig.resolve_path_alias_or_base_url(pattern);
+        (!targets.is_empty()).then(|| targets.iter().map(|target| target.to_string_lossy().into_owned()).collect())
+    }
+
+    fn resolve_glob(
+        &self,
+        context: &Context,
+        file: &Path,
+        pattern: &str,
+        excluded: &[String],
+        deps: &mut Dependencies,
+    ) {
+        let dir = file.parent().unwrap_or(&self.root);
+        let expand = |patterns: &mut Vec<String>, pattern: &str| match self.glob_patterns(context, file, pattern) {
+            Some(expanded) => {
+                patterns.extend(expanded);
+                true
             }
-            None => pattern.to_owned(),
+            None => false,
         };
-        let patterns = [anchored(pattern)];
-        let excluded: Vec<String> = excluded.iter().map(|pattern| anchored(pattern)).collect();
+        let mut patterns = Vec::new();
+        let mut exclusions = Vec::new();
+        if !expand(&mut patterns, pattern) {
+            return deps.unknown.push(format!("unresolved glob alias {pattern}"));
+        }
+        if let Some(unmapped) = excluded.iter().find(|excluded| !expand(&mut exclusions, excluded)) {
+            return deps.unknown.push(format!("unresolved glob alias {unmapped}"));
+        }
         let (globs, exclude) =
-            match (tsconfig::glob_set(dir, &patterns, false), tsconfig::glob_set(dir, &excluded, false)) {
+            match (tsconfig::glob_set(dir, &patterns, false), tsconfig::glob_set(dir, &exclusions, false)) {
                 (Ok(globs), Ok(exclude)) => (globs, exclude),
                 (Err(error), _) | (_, Err(error)) => {
                     return deps.unknown.push(format!("invalid glob {pattern}: {error}"));
