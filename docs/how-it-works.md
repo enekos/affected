@@ -48,9 +48,9 @@ or a directory of that name, so `src/lib.v2` and `.` inside `my.app` include the
 
 | Kind | Examples |
 |---|---|
-| Modules | `import`/`export … from`, `import()`/`require()` with a literal, `import x = require()`, `import('…')` types, `require.resolve()`, `module.require()`, `createRequire(import.meta.url)` and the functions it returns, `import.meta.resolve()`, `/// <reference types>`, `jest.mock`/`vi.mock` and `requireActual`/`importActual` |
+| Modules | `import`/`export … from`, `import()`/`require()` with a literal, `import x = require()`, `import('…')` types, `require.resolve()`, `module.require()`, `createRequire(import.meta.url)` and the functions it returns, aliases of either (`const r = require`), `import.meta.resolve()`, `/// <reference types>`, `jest.mock`/`vi.mock` and `requireActual`/`importActual` |
 | JSX runtime | every `.tsx`/`.jsx` file under `jsx: react-jsx`/`react-jsxdev` imports `<jsxImportSource>/jsx-runtime` (`react` by default, `jsx-dev-runtime` for `react-jsxdev`); a `@jsxImportSource` pragma names the package for its file |
-| Globs | `import.meta.glob` (with `base`, and `/src/…` relative to the nearest tsconfig's directory, or the repository root without one), `require.context` |
+| Globs | `import.meta.glob` (with `base`, `/src/…` relative to the nearest tsconfig's directory, or the repository root without one, and aliases such as `@/pages/*` mapped through the file's tsconfig `paths` or `baseUrl` to every target), `require.context` |
 | Computed requests | `` import(`./locales/${l}.json`) ``, `import('./pages/' + name)`, the same in `require()`, `import.meta.resolve()` and `new URL(…, import.meta.url)`: the computed part matches across directories, like a webpack context |
 | Files | `/// <reference path>`, `new URL('./worker.ts', import.meta.url)` (also `'worker.ts'`), `join(__dirname, 'prompts', 'a.md')`, `path.resolve(import.meta.dirname, …)` |
 | Components | `<script>` blocks of `.vue` and `.svelte` files and their `src`, Astro frontmatter |
@@ -60,7 +60,7 @@ that names a directory stands for everything below it, except a directory that c
 file (that is a base for further path building, not an asset).
 
 Dynamic requests with no static directory — `import(name)`, `` import(`${x}`) ``, `new URL(name,
-import.meta.url)`, an alias glob such as `import.meta.glob('@/pages/*')` — are not edges: each is a
+import.meta.url)`, an alias glob no tsconfig `paths` key maps — are not edges: each is a
 diagnostic, so the entry is uncertain and `--strict` selects it. Declare what they load with
 [`inputs`](reference/api.html#entries).
 
@@ -100,6 +100,11 @@ in `why`.
   package's resolutions also hits its `link:` dependents. Settings, overrides, patches, an unknown format
   version, Yarn classic (v1, which records no peer or workspace information) and Bun lockfiles select
   every entry.
+- **Submodules**: a diff that moves a submodule pointer lists only the submodule's directory, so that
+  directory counts as every file below it changed: an entry reaching any of them is hit, with the
+  submodule as the changed input. Both graphs read submodule files from its checkout, since the base
+  revision's objects do not hold them; a submodule that is not checked out leaves its imports
+  unresolved, which is reported as a diagnostic.
 
 ## Limits
 

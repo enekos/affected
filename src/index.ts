@@ -303,8 +303,8 @@ export function detectBase(env: NodeJS.ProcessEnv = process.env, cwd: string = p
  * Which entries does the diff reach?
  *
  * ```ts
- * const r = affected({ entries: { jobs: 'packages/jobs/tsconfig.json' }, base: 'origin/main' })
- * if (r.has('jobs')) console.log(r.why('jobs'))
+ * const r = affected({ entries: { api: 'packages/api/tsconfig.json' }, base: 'origin/main' })
+ * if (r.has('api')) console.log(r.why('api'))
  * ```
  */
 export function affected<const Name extends string>(options: AffectedOptions<Name>): Affected<Name> {

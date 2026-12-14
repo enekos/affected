@@ -143,6 +143,31 @@ fn a_deleted_file_reached_only_at_the_fork_point_hits() {
 }
 
 #[test]
+fn a_submodule_bump_hits_every_file_imported_from_it() {
+    let lib = Repo::new(&[("index.ts", "export const x = 1")]);
+    let repo = Repo::new(&[
+        ("app/tsconfig.json", &tsconfig(r#""src""#)),
+        ("app/src/index.ts", "import { x } from '../../vendor/lib/index'"),
+        ("other/tsconfig.json", &tsconfig(r#""src""#)),
+        ("other/src/index.ts", "export const y = 1"),
+    ]);
+    let source = lib.path().to_string_lossy().replace('\\', "/");
+    repo.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", &source, "vendor/lib"]);
+    repo.commit("add submodule");
+    repo.branch("bump");
+    let identity = ["-c", "user.email=test@localhost", "-c", "user.name=Test"];
+    fs::write(repo.path().join("vendor/lib/index.ts"), "export const x = 2").unwrap();
+    repo.git(&[&["-C", "vendor/lib"][..], &identity, &["commit", "-qam", "bump"]].concat());
+    repo.commit("bump submodule");
+
+    let report = repo.analyze(config("app/tsconfig.json"));
+    assert_eq!(report.hits, ["vendor/lib"]);
+    assert_eq!(report.chain, ["app/src/index.ts", "vendor/lib/index.ts", "vendor/lib"]);
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert!(!repo.analyze(config("other/tsconfig.json")).is_hit());
+}
+
+#[test]
 fn follows_tsconfig_paths_and_package_imports_with_custom_conditions() {
     let repo = Repo::new(&[
         (
@@ -1160,6 +1185,7 @@ fn module_relative_requests_are_edges_or_uncertain() {
              new Worker(new URL(`./w/${n}.ts`, import.meta.url))",
         ),
         ("e8.cjs", "module.require('./lib/e')"),
+        ("alias.cjs", "const r = require\nr('./lib/e')"),
         ("dynamic.ts", "import { createRequire } from 'node:module'\ncreateRequire(import.meta.url)(name)"),
         ("lib/a.ts", "export {}"),
         ("lib/b.ts", "export {}"),
@@ -1177,9 +1203,50 @@ fn module_relative_requests_are_edges_or_uncertain() {
     let report = repo.analyze(Entry::Files(vec!["main.ts".into()]));
     assert_eq!(report.hits, ["lib/a.ts", "lib/b.ts", "lib/c.ts", "w/x.ts"]);
     assert_eq!(repo.analyze(Entry::Files(vec!["e8.cjs".into()])).hits, ["lib/e.ts"]);
+    assert_eq!(repo.analyze(Entry::Files(vec!["alias.cjs".into()])).hits, ["lib/e.ts"]);
     let dynamic = repo.analyze(Entry::Files(vec!["dynamic.ts".into()]));
     assert!(!dynamic.is_hit());
     assert_eq!(dynamic.diagnostics.len(), 2);
+}
+
+#[test]
+fn alias_globs_expand_through_tsconfig_paths() {
+    let paths = r#"{"compilerOptions":{"paths":{"@/*":["src/*"],"~shared/*":["src/a/*","src/b/*"]}}}"#;
+    let repo = Repo::new(&[
+        ("tsconfig.json", paths),
+        ("src/main.ts", "import.meta.glob('@/pages/*.ts')"),
+        ("src/both.ts", "import.meta.glob(['~shared/*.ts', '!~shared/skip.ts'])"),
+        ("src/pages/one.ts", "export {}"),
+        ("src/a/x.ts", "export {}"),
+        ("src/b/skip.ts", "export {}"),
+    ]);
+    repo.write(&[
+        ("src/pages/one.ts", "export const one = 1"),
+        ("src/pages/two.ts", "export {}"),
+        ("src/a/x.ts", "export const x = 1"),
+        ("src/b/y.ts", "export {}"),
+        ("src/b/skip.ts", "export const skip = 1"),
+    ]);
+    let main = repo.analyze(Entry::Files(vec!["src/main.ts".into()]));
+    assert_eq!(main.hits, ["src/pages/one.ts", "src/pages/two.ts"]);
+    assert!(main.diagnostics.is_empty(), "{:?}", main.diagnostics);
+    let both = repo.analyze(Entry::Files(vec!["src/both.ts".into()]));
+    assert_eq!(both.hits, ["src/a/x.ts", "src/b/y.ts"]);
+    assert!(both.diagnostics.is_empty(), "{:?}", both.diagnostics);
+}
+
+#[test]
+fn an_alias_glob_no_paths_key_maps_is_a_diagnostic() {
+    let repo = Repo::new(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#),
+        ("src/main.ts", "import.meta.glob('~/pages/*.ts')"),
+        ("src/pages/one.ts", "export {}"),
+    ]);
+    repo.write(&[("src/pages/one.ts", "export const one = 1")]);
+    let report = repo.analyze(Entry::Files(vec!["src/main.ts".into()]));
+    assert!(!report.is_hit());
+    assert_eq!(report.diagnostics.len(), 2, "unresolved on both revisions: {:?}", report.diagnostics);
+    assert!(report.diagnostics.iter().all(|d| d.expression.contains("~/pages/*.ts")));
 }
 
 #[test]
@@ -1383,4 +1450,38 @@ fn an_unmappable_workspace_package_is_a_diagnostic_unless_a_link_names_its_sourc
     let linked = strict(&repo, "app.ts", &[link]);
     assert!(!linked.is_hit());
     assert!(linked.diagnostics.is_empty(), "{:?}", linked.diagnostics);
+}
+
+/// Whether `dir` opens a file under a name that differs only in letter case, as macOS and
+/// Windows do by default.
+fn folds_case(dir: &Path) -> bool {
+    fs::write(dir.join("case-probe"), "").unwrap();
+    let folds = dir.join("CASE-PROBE").exists();
+    fs::remove_file(dir.join("case-probe")).unwrap();
+    folds
+}
+
+#[test]
+fn an_import_spelled_in_another_case_hits_the_tracked_file_with_a_diagnostic() {
+    let repo = Repo::new(&[
+        ("app.ts", "import { foo } from './lib/Foo'\nexport const x = foo"),
+        ("lib/foo.ts", "export const foo = 1"),
+    ]);
+    if !folds_case(repo.path()) {
+        return;
+    }
+    repo.branch("change");
+    repo.write(&[("lib/foo.ts", "export const foo = 2")]);
+    let report = repo.analyze(Entry::Files(vec!["app.ts".into()]));
+    assert_eq!(report.hits, ["lib/foo.ts"], "{report:?}");
+    assert_eq!(report.chain, ["app.ts", "lib/foo.ts"]);
+    assert!(!report.files.contains(&"lib/Foo.ts".to_owned()), "{:?}", report.files);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.revision == "head" && d.file == "app.ts" && d.expression.contains("lib/foo.ts")),
+        "{:?}",
+        report.diagnostics
+    );
 }

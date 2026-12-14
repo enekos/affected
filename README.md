@@ -25,14 +25,14 @@
 import { affected } from '@enekos/affected'
 
 const r = affected({
-  entries: { jobs: 'packages/jobs-prompts/tsconfig.json', web: ['src/main.ts'] },
+  entries: { api: 'packages/api/tsconfig.json', web: ['src/main.ts'] },
   base: 'auto', // the CI pull request's target branch, or any ref
 })
 
-r.hit          // ['jobs']
-r.has('jobs')  // true
-r.why('jobs')  // ['…/prompts/index.ts', '…/buildImport.ts', '…/constants/limits.ts']
-r.has('jbos')  // ✗ type error: entry names are checked at compile time
+r.hit          // ['api']
+r.has('api')   // true
+r.why('api')   // ['…/api/index.ts', '…/api/routes.ts', '…/shared/config.ts']
+r.has('aip')   // ✗ type error: entry names are checked at compile time
 ```
 
 A Rust import graph ([oxc](https://oxc.rs) parser and resolver), built in parallel over **both sides of
@@ -99,8 +99,8 @@ No Node (Bun, Deno, other CI images)? Use the standalone `affected` binary from 
 ## CLI
 
 ```sh
-npx affected -e jobs=packages/jobs-prompts/tsconfig.json -e web=src/main.ts -b origin/main
-# jobs  ← server/jobs/constants/limits.ts  via server/jobs/prompts/index.ts → server/jobs/prompts/build.ts
+npx affected -e api=packages/api/tsconfig.json -e web=src/main.ts -b origin/main
+# api  ← shared/config.ts  via packages/api/index.ts → packages/api/routes.ts
 # web  unaffected
 ```
 

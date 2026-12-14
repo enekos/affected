@@ -135,8 +135,8 @@ The same graph decides more than which unit tests to run. Each item brings a new
 
 Missing evidence is "unknown", never "unaffected". These items gate the "missed 0" claim in 0.3.
 
-- [ ] Diagnose path-casing mismatches on case-insensitive filesystems.
-- [ ] Submodules: a gitlink change counts as everything below it changed.
+- [x] Diagnose path-casing mismatches on case-insensitive filesystems.
+- [x] Submodules: a gitlink change counts as everything below it changed.
 - [ ] Blobless clones (`filter: blob:none`): prefetch the base blobs in one batch.
 - [x] Resolve workspaces from the base revision's `pnpm-workspace.yaml` / `workspaces`, not from head's
       `node_modules`.
@@ -155,10 +155,10 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
       `import.meta.resolve`/`module.require`/scheme-less `new URL`, `import.meta.glob` `base` and root
       patterns, recursive computed requests, Vue `<script src>` and `generic`, every `exports` condition,
       non-UTF-8 git paths.
-- [ ] Alias globs (`import.meta.glob('@/pages/*')`) are diagnostics; expand them through tsconfig `paths`.
+- [x] Alias globs (`import.meta.glob('@/pages/*')`) are diagnostics; expand them through tsconfig `paths`.
 - [ ] Root-relative `import.meta.glob` assumes the nearest tsconfig's directory is the Vite root; read
       `root` from `vite.config`.
-- [ ] Aliases of `require` other than `createRequire` (`const r = require`) are not followed.
+- [x] Aliases of `require` other than `createRequire` (`const r = require`) are not followed.
 
 ## How to measure
 

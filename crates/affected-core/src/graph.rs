@@ -12,7 +12,7 @@ use crate::git::Git;
 use crate::imports::{self, Kind, Specifier};
 use crate::links::{Links, Target};
 use crate::manifest::{self, Manifests};
-use crate::source::Source;
+use crate::source::{self, Source};
 use crate::tsconfig;
 use crate::workspace::Workspace;
 use crate::{Entry, Error, TraceEdge};
@@ -307,6 +307,9 @@ pub(crate) struct Walker<'c, S: Source> {
     links: &'c Links,
     foreign: &'c [PathBuf],
     edges: Mutex<FxHashMap<EdgeKey, Arc<Dependencies>>>,
+    /// The repository opens a path under any letter case, so a resolved path may not be
+    /// spelled the way git and the changed files spell it.
+    folds_case: bool,
 }
 
 impl<'c, S: Source> Walker<'c, S> {
@@ -330,6 +333,7 @@ impl<'c, S: Source> Walker<'c, S> {
             links: shared.links,
             foreign: shared.foreign,
             edges: Mutex::default(),
+            folds_case: source::folds_case(shared.root),
         }
     }
 
@@ -506,12 +510,35 @@ impl<'c, S: Source> Walker<'c, S> {
                 self.resolve_target(target, &mut deps);
             }
         }
+        if self.folds_case {
+            self.respell(&mut deps);
+        }
         for found in [&mut deps.files, &mut deps.linked] {
             found.retain(|path| path != file);
             found.sort();
             found.dedup();
         }
         deps
+    }
+
+    /// Respells each dependency the filesystem matched only ignoring case as it is on disk, so it
+    /// meets the changed file of that name, and reports it: git and a case-sensitive checkout
+    /// do not resolve it.
+    fn respell(&self, deps: &mut Dependencies) {
+        for found in [&mut deps.files, &mut deps.linked] {
+            for path in
+                found.iter_mut().filter(|path| is_followed(&self.root, path) && !manifest::is_dependency_node(path))
+            {
+                if let Some(spelled) = self.source.spelling(&self.root, path) {
+                    deps.unknown.push(format!(
+                        "{} matches {} only on a case-insensitive filesystem",
+                        crate::relative(&self.root, path),
+                        crate::relative(&self.root, &spelled)
+                    ));
+                    *path = spelled;
+                }
+            }
+        }
     }
 
     fn resolve_imports(&self, context: &Context, file: &Path, deps: &mut Dependencies) {
@@ -557,8 +584,8 @@ impl<'c, S: Source> Walker<'c, S> {
                         self.resolve_path(&path, &mut deps.files);
                     }
                 }
-                Kind::Glob => self.resolve_glob(dir, request, &[], deps),
-                Kind::GlobExcept(excluded) => self.resolve_glob(dir, request, excluded, deps),
+                Kind::Glob => self.resolve_glob(context, file, request, &[], deps),
+                Kind::GlobExcept(excluded) => self.resolve_glob(context, file, request, excluded, deps),
                 Kind::Context => self.resolve_context(dir, request, deps),
             }
             if !self.parses.bindings {
@@ -783,18 +810,48 @@ impl<'c, S: Source> Walker<'c, S> {
         }
     }
 
-    fn resolve_glob(&self, dir: &Path, pattern: &str, excluded: &[String], deps: &mut Dependencies) {
-        let mut project = None;
-        let mut anchored = |pattern: &str| match pattern.strip_prefix('/') {
-            Some(rest) => {
-                project.get_or_insert_with(|| self.project_dir(dir)).join(rest).to_string_lossy().into_owned()
+    /// `/src/…` is relative to the project, `./…` to the file; anything else is an alias the
+    /// governing tsconfig's `paths` (or `baseUrl`) maps, to every target it lists.
+    fn glob_patterns(&self, context: &Context, file: &Path, pattern: &str) -> Option<Vec<String>> {
+        let dir = file.parent().unwrap_or(&self.root);
+        if let Some(rest) = pattern.strip_prefix('/') {
+            return Some(vec![self.project_dir(dir).join(rest).to_string_lossy().into_owned()]);
+        }
+        if pattern.starts_with("./") || pattern.starts_with("../") {
+            return Some(vec![pattern.to_owned()]);
+        }
+        let resolver = self.resolver(context, Mode { require: false, types: false });
+        let tsconfig = resolver.find_tsconfig(file).ok().flatten()?;
+        let targets = tsconfig.resolve_path_alias_or_base_url(pattern);
+        (!targets.is_empty()).then(|| targets.iter().map(|target| target.to_string_lossy().into_owned()).collect())
+    }
+
+    fn resolve_glob(
+        &self,
+        context: &Context,
+        file: &Path,
+        pattern: &str,
+        excluded: &[String],
+        deps: &mut Dependencies,
+    ) {
+        let dir = file.parent().unwrap_or(&self.root);
+        let expand = |patterns: &mut Vec<String>, pattern: &str| match self.glob_patterns(context, file, pattern) {
+            Some(expanded) => {
+                patterns.extend(expanded);
+                true
             }
-            None => pattern.to_owned(),
+            None => false,
         };
-        let patterns = [anchored(pattern)];
-        let excluded: Vec<String> = excluded.iter().map(|pattern| anchored(pattern)).collect();
+        let mut patterns = Vec::new();
+        let mut exclusions = Vec::new();
+        if !expand(&mut patterns, pattern) {
+            return deps.unknown.push(format!("unresolved glob alias {pattern}"));
+        }
+        if let Some(unmapped) = excluded.iter().find(|excluded| !expand(&mut exclusions, excluded)) {
+            return deps.unknown.push(format!("unresolved glob alias {unmapped}"));
+        }
         let (globs, exclude) =
-            match (tsconfig::glob_set(dir, &patterns, false), tsconfig::glob_set(dir, &excluded, false)) {
+            match (tsconfig::glob_set(dir, &patterns, false), tsconfig::glob_set(dir, &exclusions, false)) {
                 (Ok(globs), Ok(exclude)) => (globs, exclude),
                 (Err(error), _) | (_, Err(error)) => {
                     return deps.unknown.push(format!("invalid glob {pattern}: {error}"));

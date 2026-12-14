@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-14
+
+- Docs: examples use a neutral `api` entry.
+- Follow aliases of `require` and of `createRequire(…)` results (`const r = require; r('./x')`) like `require` itself; destructuring such as `const { resolve } = require` is not an alias.
+- Expand alias globs (`import.meta.glob('@/pages/*.ts')`, `require.context('@/pages')`) through the importing file's tsconfig `paths` (or `baseUrl`), to every target a key lists, so a file a PR adds under the target hits. A pattern no key maps stays a diagnostic.
+- On a case-insensitive filesystem (macOS, Windows), an import spelled in another letter case than the file (`./Foo` for `foo.ts`) now reaches the changed file under git's spelling instead of missing it, and reports a diagnostic, so `--strict` treats the entry as uncertain when nothing else hits. The fork point, read from git, still reports the import as unresolved.
+- A moved submodule pointer counts as every file below it changed, so entries importing from the submodule are hit. The fork point's graph reads submodule files from the checkout instead of reporting them unresolved.
+
 ## [0.7.0] - 2026-12-12
 
 - Add `@enekos/affected/jest` to collect V8 coverage once per Jest worker and report the results against original source locations.
@@ -130,7 +138,8 @@ First release.
 - CLI `--json`, `--names`, `--github-output`, `--exit-code`, stdin changed lists.
 - Prebuilt binaries for macOS (arm64, x64), Linux (x64, arm64; glibc and musl) and Windows x64.
 
-[Unreleased]: https://github.com/enekos/affected/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/enekos/affected/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/enekos/affected/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/enekos/affected/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/enekos/affected/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/enekos/affected/compare/v0.4.0...v0.5.0

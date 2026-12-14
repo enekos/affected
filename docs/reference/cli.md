@@ -155,13 +155,13 @@ Unknown keys are errors.
 
 ```sh
 # Human-readable
-npx affected -e jobs=packages/jobs/tsconfig.json -e web=src/main.ts -b origin/main
-# jobs  ← server/jobs/limits.ts  via packages/jobs/index.ts → packages/jobs/build.ts
+npx affected -e api=packages/api/tsconfig.json -e web=src/main.ts -b origin/main
+# api  ← shared/config.ts  via packages/api/index.ts → packages/api/routes.ts
 # web  unaffected
 
 # Gate a step
 status=0
-npx affected --strict -e jobs=packages/jobs/tsconfig.json -b auto --exit-code || status=$?
+npx affected --strict -e api=packages/api/tsconfig.json -b auto --exit-code || status=$?
 case "$status" in
   0) pnpm eval ;;
   1) : ;;
@@ -170,7 +170,7 @@ esac
 
 # Changed files from anywhere (Bash)
 set -o pipefail
-git diff --name-only HEAD~3 | npx affected -e jobs=packages/jobs/tsconfig.json -c -
+git diff --name-only HEAD~3 | npx affected -e api=packages/api/tsconfig.json -c -
 
 # Feed another tool
 npx affected -e a=apps/a/tsconfig.json -e b=apps/b/tsconfig.json -b auto --names | xargs -I{} pnpm --filter {} build
@@ -195,7 +195,7 @@ Each [GitHub release](https://github.com/enekos/affected/releases) has `affected
 
 ```sh
 # Linux x64, any distribution
-version=0.7.0
+version=0.7.1
 curl -fsSLO "https://github.com/enekos/affected/releases/download/v$version/affected-x86_64-unknown-linux-musl.tar.gz"
 curl -fsSL "https://github.com/enekos/affected/releases/download/v$version/affected-x86_64-unknown-linux-musl.tar.gz.sha256" | sha256sum -c
 tar -xzf affected-x86_64-unknown-linux-musl.tar.gz affected && sudo mv affected /usr/local/bin/
