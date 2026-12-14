@@ -1,7 +1,8 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use oxc_resolver::{FileMetadata, FileSystem, FileSystemOs, ResolveError};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -19,15 +20,51 @@ pub(crate) trait Source: FileSystem + Clone + 'static {
     /// Whether this tree tracks a file or directory at `path`; `None` when it cannot tell,
     /// as the working tree cannot without asking git.
     fn is_tracked(&self, path: &Path) -> Option<bool>;
+
+    /// The spelling this tree keeps for `path`, below `root`, when it differs from `path` only
+    /// in letter case: a case-insensitive filesystem opens a file under either.
+    fn spelling(&self, root: &Path, path: &Path) -> Option<PathBuf>;
+}
+
+/// Whether the filesystem holding `dir` opens an entry of it under a name that differs only
+/// in letter case, as macOS and Windows do by default.
+pub(crate) fn folds_case(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    let names: FxHashSet<OsString> = entries.flatten().map(|entry| entry.file_name()).collect();
+    names.iter().filter_map(|name| name.to_str()).any(|name| {
+        let flipped: String = name
+            .chars()
+            .map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() })
+            .collect();
+        flipped != name && !names.contains(OsString::from(&flipped).as_os_str()) && dir.join(flipped).exists()
+    })
 }
 
 /// The working tree.
 #[derive(Clone)]
-pub(crate) struct Disk(FileSystemOs);
+pub(crate) struct Disk {
+    fs: FileSystemOs,
+    /// Each directory's entry names, read once by [`Source::spelling`].
+    names: Arc<Mutex<FxHashMap<PathBuf, Arc<FxHashSet<OsString>>>>>,
+}
 
 impl Disk {
     pub(crate) fn new() -> Self {
-        Self(<FileSystemOs as FileSystem>::new())
+        Self { fs: <FileSystemOs as FileSystem>::new(), names: Arc::default() }
+    }
+
+    fn names(&self, dir: &Path) -> Arc<FxHashSet<OsString>> {
+        // Poison means another reader panicked; the map still only holds complete listings.
+        if let Some(names) = self.names.lock().unwrap_or_else(PoisonError::into_inner).get(dir) {
+            return Arc::clone(names);
+        }
+        let names: Arc<FxHashSet<OsString>> = Arc::new(
+            fs::read_dir(dir)
+                .map(|entries| entries.flatten().map(|entry| entry.file_name()).collect())
+                .unwrap_or_default(),
+        );
+        self.names.lock().unwrap_or_else(PoisonError::into_inner).insert(dir.to_path_buf(), Arc::clone(&names));
+        names
     }
 }
 
@@ -36,27 +73,27 @@ impl FileSystem for Disk {
         Self::new()
     }
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.0.read(path)
+        self.fs.read(path)
     }
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
-        self.0.read_to_string(path)
+        self.fs.read_to_string(path)
     }
     fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {
-        self.0.metadata(path)
+        self.fs.metadata(path)
     }
     /// On Windows the resolver reports a missing file as an HRESULT whose kind is not
     /// `NotFound`; std's error for the same path keeps the kind callers match on.
     fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
-        self.0.symlink_metadata(path).map_err(|error| fs::symlink_metadata(path).err().unwrap_or(error))
+        self.fs.symlink_metadata(path).map_err(|error| fs::symlink_metadata(path).err().unwrap_or(error))
     }
     /// A link reads as its real path: a target spelled through another symlink (macOS `/var`)
     /// or a Windows 8.3 short name still lands inside the canonical root.
     fn read_link(&self, path: &Path) -> Result<PathBuf, ResolveError> {
-        dunce::canonicalize(path).or_else(|_| self.0.read_link(path))
+        dunce::canonicalize(path).or_else(|_| self.fs.read_link(path))
     }
     /// Without the `\\?\` verbatim prefix on Windows, so resolved paths compare equal to git's.
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
-        self.0.canonicalize(path).map(|canonical| dunce::simplified(&canonical).to_path_buf())
+        self.fs.canonicalize(path).map(|canonical| dunce::simplified(&canonical).to_path_buf())
     }
 }
 
@@ -87,6 +124,25 @@ impl Source for Disk {
 
     fn is_tracked(&self, _path: &Path) -> Option<bool> {
         None
+    }
+
+    fn spelling(&self, root: &Path, path: &Path) -> Option<PathBuf> {
+        let mut spelled = root.to_path_buf();
+        let mut differs = false;
+        for part in path.strip_prefix(root).ok()?.components() {
+            let name = part.as_os_str();
+            let names = self.names(&spelled);
+            if names.contains(name) {
+                spelled.push(name);
+                continue;
+            }
+            let folded = name.to_str()?.to_lowercase();
+            let found =
+                names.iter().find(|other| other.to_str().is_some_and(|other| other.to_lowercase() == folded))?;
+            spelled.push(found);
+            differs = true;
+        }
+        differs.then_some(spelled)
     }
 }
 
@@ -250,5 +306,10 @@ impl Source for GitTree {
 
     fn is_tracked(&self, path: &Path) -> Option<bool> {
         Some(self.0.blobs.contains_key(path) || self.0.dirs.contains(path))
+    }
+
+    /// Lookups are exact, so a path read from here is already spelled as committed.
+    fn spelling(&self, _root: &Path, _path: &Path) -> Option<PathBuf> {
+        None
     }
 }

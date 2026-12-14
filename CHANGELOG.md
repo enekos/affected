@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 - Follow aliases of `require` and of `createRequire(…)` results (`const r = require; r('./x')`) like `require` itself; destructuring such as `const { resolve } = require` is not an alias.
 - Expand alias globs (`import.meta.glob('@/pages/*.ts')`, `require.context('@/pages')`) through the importing file's tsconfig `paths` (or `baseUrl`), to every target a key lists, so a file a PR adds under the target hits. A pattern no key maps stays a diagnostic.
+- On a case-insensitive filesystem (macOS, Windows), an import spelled in another letter case than the file (`./Foo` for `foo.ts`) now reaches the changed file under git's spelling instead of missing it, and reports a diagnostic, so `--strict` treats the entry as uncertain when nothing else hits. The fork point, read from git, still reports the import as unresolved.
 
 ## [0.7.0] - 2026-12-12
 
