@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Follow aliases of `require` and of `createRequire(…)` results (`const r = require; r('./x')`) like `require` itself; destructuring such as `const { resolve } = require` is not an alias.
+
 ## [0.7.0] - 2026-12-12
 
 - Add `@enekos/affected/jest` to collect V8 coverage once per Jest worker and report the results against original source locations.

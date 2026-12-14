@@ -158,7 +158,7 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
 - [ ] Alias globs (`import.meta.glob('@/pages/*')`) are diagnostics; expand them through tsconfig `paths`.
 - [ ] Root-relative `import.meta.glob` assumes the nearest tsconfig's directory is the Vite root; read
       `root` from `vite.config`.
-- [ ] Aliases of `require` other than `createRequire` (`const r = require`) are not followed.
+- [x] Aliases of `require` other than `createRequire` (`const r = require`) are not followed.
 
 ## How to measure
 

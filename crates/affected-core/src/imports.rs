@@ -233,7 +233,7 @@ fn jsx_import_source(comment: &str) -> Option<&str> {
 struct Collector<'s> {
     found: &'s mut Vec<Specifier>,
     source: &'s str,
-    /// Names bound to `createRequire(…)`, which load modules as `require` does.
+    /// Names bound to `createRequire(…)`, `require` or another such name, which load modules as `require` does.
     requires: Vec<String>,
 }
 
@@ -460,6 +460,15 @@ impl Collector<'_> {
         }
     }
 
+    /// An initializer whose value loads modules as `require` does: `createRequire(…)`, `require`
+    /// or a name already bound to one of them. Destructuring is not an alias.
+    fn loads_modules(&self, init: &Expression<'_>) -> bool {
+        let init = init.get_inner_expression();
+        is_create_require(init)
+            || init.is_specific_id("require")
+            || self.requires.iter().any(|name| init.is_specific_id(name.as_str()))
+    }
+
     /// `require.context('./dir', recursive = true, filter)`; the filter is ignored, which can only widen the match.
     fn require_context(&mut self, call: &CallExpression<'_>) {
         let Some(dir) = argument_literal(call.arguments.first()) else { return self.unknown(call) };
@@ -474,7 +483,7 @@ impl Collector<'_> {
 
 impl<'a> Visit<'a> for Collector<'_> {
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        if it.init.as_ref().is_some_and(is_create_require)
+        if it.init.as_ref().is_some_and(|init| self.loads_modules(init))
             && let Some(binding) = it.id.get_binding_identifier()
         {
             self.requires.push(binding.name.as_str().to_owned());
@@ -742,6 +751,31 @@ mod tests {
                 "req(name)"
             ]
         );
+    }
+
+    #[test]
+    fn aliases_of_require_load_modules() {
+        let source = r#"
+            const r = require
+            r('./a')
+            r(`./b/${x}.ts`)
+            r(name)
+            r.resolve('./c')
+            let s = (require)
+            s('./d')
+            import { createRequire } from 'node:module'
+            const req = createRequire(import.meta.url)
+            const t = req
+            t('./e')
+            const { resolve } = require
+            resolve('./skip')
+            const u = require.cache
+            u('./skip')
+        "#;
+        let names: Vec<String> = requests("x.ts", source).into_iter().map(|(request, _)| request).collect();
+        assert_eq!(names, ["./a", "./c", "./d", "./e", "node:module"]);
+        assert_eq!(of_kind("x.ts", source, Kind::Context), ["./b/*.ts"]);
+        assert_eq!(of_kind("x.ts", source, Kind::Unknown), ["r(name)"]);
     }
 
     #[test]
