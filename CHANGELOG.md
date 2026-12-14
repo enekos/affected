@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- A moved submodule pointer counts as every file below it changed, so entries importing from the submodule are hit. The fork point's graph reads submodule files from the checkout instead of reporting them unresolved.
+
 ## [0.7.0] - 2026-12-12
 
 - Add `@enekos/affected/jest` to collect V8 coverage once per Jest worker and report the results against original source locations.

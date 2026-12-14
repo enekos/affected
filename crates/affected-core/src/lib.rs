@@ -389,6 +389,12 @@ fn analyze_trees(
     changed.extend(foreign.iter().cloned());
     changed.sort();
     changed.dedup();
+    // git lists a moved submodule pointer as its directory: every file below it changed.
+    let is_dir = |path: &PathBuf| {
+        let dir = |source: &dyn FileSystem| source.metadata(path).is_ok_and(|metadata| metadata.is_dir());
+        dir(head.source()) || base.as_ref().is_some_and(|base| dir(base.source()))
+    };
+    let dirs: Vec<PathBuf> = changed.iter().filter(|path| is_dir(path)).cloned().collect();
 
     let globals = globs(cwd, &options.globals)?;
     // Entries share the walkers' caches, so running them side by side also spreads the
@@ -406,9 +412,13 @@ fn analyze_trees(
             let matched = |path: &PathBuf| globals.is_match(path) || inputs.is_match(path);
             let (head_graph, base_graph) = (head_graph?, base_graph?);
             let mut report =
-                report(name, cwd, &changed, &head_graph, base_graph.as_ref(), matched, &locks, options.strict);
+                report(name, cwd, &changed, &dirs, &head_graph, base_graph.as_ref(), matched, &locks, options.strict);
             if keep {
-                report.graph = Some(explain::EntryGraph::new(cwd, &changed, &head_graph, base_graph.as_ref()));
+                let mut marked = changed.clone();
+                for graph in std::iter::once(&head_graph).chain(base_graph.as_ref()) {
+                    marked.extend(graph.files.iter().filter(|p| dirs.iter().any(|dir| p.starts_with(dir))).cloned());
+                }
+                report.graph = Some(explain::EntryGraph::new(cwd, &marked, &head_graph, base_graph.as_ref()));
             }
             Ok(report)
         })
@@ -494,11 +504,12 @@ fn globs(cwd: &Path, patterns: &[String]) -> Result<GlobSet, Error> {
     builder.build().map_err(|error| Error::Glob { glob: patterns.join(", "), message: error.to_string() })
 }
 
-#[expect(clippy::too_many_arguments, reason = "report joins two revision graphs with three change sources")]
+#[expect(clippy::too_many_arguments, reason = "report joins two revision graphs with four change sources")]
 fn report(
     name: &str,
     cwd: &Path,
     changed: &[PathBuf],
+    dirs: &[PathBuf],
     head: &Graph,
     base: Option<&Graph>,
     matched: impl Fn(&PathBuf) -> bool,
@@ -543,6 +554,14 @@ fn report(
                 };
                 hits.insert(relative(cwd, path));
                 consider(chain, reason, Some(side), steps);
+            }
+        }
+        for dir in dirs {
+            let below = graph.files.iter().filter(|path| path.starts_with(dir) && *path != dir);
+            if let Some(mut chain) = below.filter_map(|path| graph.chain(path)).min_by_key(Vec::len) {
+                hits.insert(relative(cwd, dir));
+                chain.push(dir.clone());
+                consider(chain, "graph", Some(side), vec![]);
             }
         }
         for lock in &locks.scoped {
