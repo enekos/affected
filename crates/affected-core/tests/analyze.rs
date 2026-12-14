@@ -1160,6 +1160,7 @@ fn module_relative_requests_are_edges_or_uncertain() {
              new Worker(new URL(`./w/${n}.ts`, import.meta.url))",
         ),
         ("e8.cjs", "module.require('./lib/e')"),
+        ("alias.cjs", "const r = require\nr('./lib/e')"),
         ("dynamic.ts", "import { createRequire } from 'node:module'\ncreateRequire(import.meta.url)(name)"),
         ("lib/a.ts", "export {}"),
         ("lib/b.ts", "export {}"),
@@ -1177,6 +1178,7 @@ fn module_relative_requests_are_edges_or_uncertain() {
     let report = repo.analyze(Entry::Files(vec!["main.ts".into()]));
     assert_eq!(report.hits, ["lib/a.ts", "lib/b.ts", "lib/c.ts", "w/x.ts"]);
     assert_eq!(repo.analyze(Entry::Files(vec!["e8.cjs".into()])).hits, ["lib/e.ts"]);
+    assert_eq!(repo.analyze(Entry::Files(vec!["alias.cjs".into()])).hits, ["lib/e.ts"]);
     let dynamic = repo.analyze(Entry::Files(vec!["dynamic.ts".into()]));
     assert!(!dynamic.is_hit());
     assert_eq!(dynamic.diagnostics.len(), 2);

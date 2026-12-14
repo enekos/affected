@@ -48,7 +48,7 @@ or a directory of that name, so `src/lib.v2` and `.` inside `my.app` include the
 
 | Kind | Examples |
 |---|---|
-| Modules | `import`/`export … from`, `import()`/`require()` with a literal, `import x = require()`, `import('…')` types, `require.resolve()`, `module.require()`, `createRequire(import.meta.url)` and the functions it returns, `import.meta.resolve()`, `/// <reference types>`, `jest.mock`/`vi.mock` and `requireActual`/`importActual` |
+| Modules | `import`/`export … from`, `import()`/`require()` with a literal, `import x = require()`, `import('…')` types, `require.resolve()`, `module.require()`, `createRequire(import.meta.url)` and the functions it returns, aliases of either (`const r = require`), `import.meta.resolve()`, `/// <reference types>`, `jest.mock`/`vi.mock` and `requireActual`/`importActual` |
 | JSX runtime | every `.tsx`/`.jsx` file under `jsx: react-jsx`/`react-jsxdev` imports `<jsxImportSource>/jsx-runtime` (`react` by default, `jsx-dev-runtime` for `react-jsxdev`); a `@jsxImportSource` pragma names the package for its file |
 | Globs | `import.meta.glob` (with `base`, and `/src/…` relative to the nearest tsconfig's directory, or the repository root without one), `require.context` |
 | Computed requests | `` import(`./locales/${l}.json`) ``, `import('./pages/' + name)`, the same in `require()`, `import.meta.resolve()` and `new URL(…, import.meta.url)`: the computed part matches across directories, like a webpack context |
