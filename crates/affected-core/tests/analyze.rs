@@ -1183,6 +1183,46 @@ fn module_relative_requests_are_edges_or_uncertain() {
 }
 
 #[test]
+fn alias_globs_expand_through_tsconfig_paths() {
+    let paths = r#"{"compilerOptions":{"paths":{"@/*":["src/*"],"~shared/*":["src/a/*","src/b/*"]}}}"#;
+    let repo = Repo::new(&[
+        ("tsconfig.json", paths),
+        ("src/main.ts", "import.meta.glob('@/pages/*.ts')"),
+        ("src/both.ts", "import.meta.glob(['~shared/*.ts', '!~shared/skip.ts'])"),
+        ("src/pages/one.ts", "export {}"),
+        ("src/a/x.ts", "export {}"),
+        ("src/b/skip.ts", "export {}"),
+    ]);
+    repo.write(&[
+        ("src/pages/one.ts", "export const one = 1"),
+        ("src/pages/two.ts", "export {}"),
+        ("src/a/x.ts", "export const x = 1"),
+        ("src/b/y.ts", "export {}"),
+        ("src/b/skip.ts", "export const skip = 1"),
+    ]);
+    let main = repo.analyze(Entry::Files(vec!["src/main.ts".into()]));
+    assert_eq!(main.hits, ["src/pages/one.ts", "src/pages/two.ts"]);
+    assert!(main.diagnostics.is_empty(), "{:?}", main.diagnostics);
+    let both = repo.analyze(Entry::Files(vec!["src/both.ts".into()]));
+    assert_eq!(both.hits, ["src/a/x.ts", "src/b/y.ts"]);
+    assert!(both.diagnostics.is_empty(), "{:?}", both.diagnostics);
+}
+
+#[test]
+fn an_alias_glob_no_paths_key_maps_is_a_diagnostic() {
+    let repo = Repo::new(&[
+        ("tsconfig.json", r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#),
+        ("src/main.ts", "import.meta.glob('~/pages/*.ts')"),
+        ("src/pages/one.ts", "export {}"),
+    ]);
+    repo.write(&[("src/pages/one.ts", "export const one = 1")]);
+    let report = repo.analyze(Entry::Files(vec!["src/main.ts".into()]));
+    assert!(!report.is_hit());
+    assert_eq!(report.diagnostics.len(), 2, "unresolved on both revisions: {:?}", report.diagnostics);
+    assert!(report.diagnostics.iter().all(|d| d.expression.contains("~/pages/*.ts")));
+}
+
+#[test]
 fn import_meta_glob_bases_project_roots_and_aliases() {
     let repo = Repo::new(&[
         ("app/tsconfig.json", "{}"),

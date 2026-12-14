@@ -155,7 +155,7 @@ Missing evidence is "unknown", never "unaffected". These items gate the "missed 
       `import.meta.resolve`/`module.require`/scheme-less `new URL`, `import.meta.glob` `base` and root
       patterns, recursive computed requests, Vue `<script src>` and `generic`, every `exports` condition,
       non-UTF-8 git paths.
-- [ ] Alias globs (`import.meta.glob('@/pages/*')`) are diagnostics; expand them through tsconfig `paths`.
+- [x] Alias globs (`import.meta.glob('@/pages/*')`) are diagnostics; expand them through tsconfig `paths`.
 - [ ] Root-relative `import.meta.glob` assumes the nearest tsconfig's directory is the Vite root; read
       `root` from `vite.config`.
 - [ ] Aliases of `require` other than `createRequire` (`const r = require`) are not followed.

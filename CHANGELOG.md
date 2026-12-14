@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Expand alias globs (`import.meta.glob('@/pages/*.ts')`, `require.context('@/pages')`) through the importing file's tsconfig `paths` (or `baseUrl`), to every target a key lists, so a file a PR adds under the target hits. A pattern no key maps stays a diagnostic.
+
 ## [0.7.0] - 2026-12-12
 
 - Add `@enekos/affected/jest` to collect V8 coverage once per Jest worker and report the results against original source locations.
