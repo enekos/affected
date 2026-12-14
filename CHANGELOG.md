@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- On a case-insensitive filesystem (macOS, Windows), an import spelled in another letter case than the file (`./Foo` for `foo.ts`) now reaches the changed file under git's spelling instead of missing it, and reports a diagnostic, so `--strict` treats the entry as uncertain when nothing else hits. The fork point, read from git, still reports the import as unresolved.
+
 ## [0.7.0] - 2026-12-12
 
 - Add `@enekos/affected/jest` to collect V8 coverage once per Jest worker and report the results against original source locations.

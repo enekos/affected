@@ -1384,3 +1384,37 @@ fn an_unmappable_workspace_package_is_a_diagnostic_unless_a_link_names_its_sourc
     assert!(!linked.is_hit());
     assert!(linked.diagnostics.is_empty(), "{:?}", linked.diagnostics);
 }
+
+/// Whether `dir` opens a file under a name that differs only in letter case, as macOS and
+/// Windows do by default.
+fn folds_case(dir: &Path) -> bool {
+    fs::write(dir.join("case-probe"), "").unwrap();
+    let folds = dir.join("CASE-PROBE").exists();
+    fs::remove_file(dir.join("case-probe")).unwrap();
+    folds
+}
+
+#[test]
+fn an_import_spelled_in_another_case_hits_the_tracked_file_with_a_diagnostic() {
+    let repo = Repo::new(&[
+        ("app.ts", "import { foo } from './lib/Foo'\nexport const x = foo"),
+        ("lib/foo.ts", "export const foo = 1"),
+    ]);
+    if !folds_case(repo.path()) {
+        return;
+    }
+    repo.branch("change");
+    repo.write(&[("lib/foo.ts", "export const foo = 2")]);
+    let report = repo.analyze(Entry::Files(vec!["app.ts".into()]));
+    assert_eq!(report.hits, ["lib/foo.ts"], "{report:?}");
+    assert_eq!(report.chain, ["app.ts", "lib/foo.ts"]);
+    assert!(!report.files.contains(&"lib/Foo.ts".to_owned()), "{:?}", report.files);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.revision == "head" && d.file == "app.ts" && d.expression.contains("lib/foo.ts")),
+        "{:?}",
+        report.diagnostics
+    );
+}

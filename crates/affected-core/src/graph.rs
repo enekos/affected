@@ -12,7 +12,7 @@ use crate::git::Git;
 use crate::imports::{self, Kind, Specifier};
 use crate::links::{Links, Target};
 use crate::manifest::{self, Manifests};
-use crate::source::Source;
+use crate::source::{self, Source};
 use crate::tsconfig;
 use crate::workspace::Workspace;
 use crate::{Entry, Error, TraceEdge};
@@ -307,6 +307,9 @@ pub(crate) struct Walker<'c, S: Source> {
     links: &'c Links,
     foreign: &'c [PathBuf],
     edges: Mutex<FxHashMap<EdgeKey, Arc<Dependencies>>>,
+    /// The repository opens a path under any letter case, so a resolved path may not be
+    /// spelled the way git and the changed files spell it.
+    folds_case: bool,
 }
 
 impl<'c, S: Source> Walker<'c, S> {
@@ -330,6 +333,7 @@ impl<'c, S: Source> Walker<'c, S> {
             links: shared.links,
             foreign: shared.foreign,
             edges: Mutex::default(),
+            folds_case: source::folds_case(shared.root),
         }
     }
 
@@ -506,12 +510,35 @@ impl<'c, S: Source> Walker<'c, S> {
                 self.resolve_target(target, &mut deps);
             }
         }
+        if self.folds_case {
+            self.respell(&mut deps);
+        }
         for found in [&mut deps.files, &mut deps.linked] {
             found.retain(|path| path != file);
             found.sort();
             found.dedup();
         }
         deps
+    }
+
+    /// Respells each dependency the filesystem matched only ignoring case as it is on disk, so it
+    /// meets the changed file of that name, and reports it: git and a case-sensitive checkout
+    /// do not resolve it.
+    fn respell(&self, deps: &mut Dependencies) {
+        for found in [&mut deps.files, &mut deps.linked] {
+            for path in
+                found.iter_mut().filter(|path| is_followed(&self.root, path) && !manifest::is_dependency_node(path))
+            {
+                if let Some(spelled) = self.source.spelling(&self.root, path) {
+                    deps.unknown.push(format!(
+                        "{} matches {} only on a case-insensitive filesystem",
+                        crate::relative(&self.root, path),
+                        crate::relative(&self.root, &spelled)
+                    ));
+                    *path = spelled;
+                }
+            }
+        }
     }
 
     fn resolve_imports(&self, context: &Context, file: &Path, deps: &mut Dependencies) {
