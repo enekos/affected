@@ -32,7 +32,6 @@ pub(super) fn resolution(text: &str) -> Option<Resolution> {
     };
     let importers = match lock.remove("importers") {
         Some(Value::Object(importers)) => importers,
-        Some(_) => return None,
         // A single-project version 6 lockfile lists the root's dependencies at the top.
         None if format == Format::V6 => {
             let mut root = Map::new();
@@ -43,7 +42,7 @@ pub(super) fn resolution(text: &str) -> Option<Resolution> {
             }
             Map::from_iter([(".".to_owned(), Value::Object(root))])
         }
-        None => return None,
+        _ => return None,
     };
     let empty = Map::new();
     let records = section(&lock, "packages", &empty)?;

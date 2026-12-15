@@ -5,16 +5,15 @@ untested change, while a wrong "yes" only costs CI time. So correctness comes be
 comes before speed. That rule still holds. This roadmap adds a second one: **the tool has to prove
 itself on the user's own repo before they trust it.** Nobody turns on test skipping because of a README.
 
-## Where it stands (2026-11-27)
+## Where it stands (2026-12-15)
 
-- 0.1.0 on npm, 7 prebuilt targets, ~170 downloads in its first week, 0 stars, 0 known adopters.
+- 0.7.1 on npm, 7 prebuilt targets. 0.2 shipped in full; 0.3 lacks only the Selection Bench.
 - Head graph matches `tsc --listFilesOnly` on 32 tsconfigs across three production monorepos. Agrees with
   esbuild on 735/735 date-fns entry decisions.
-- Unreleased on main: per-entry uncertainty and `--strict`, traced edges (`@vercel/nft`), shadow comparison
-  against Jest/Vitest results, transitive npm lockfile selection.
-- The engine is ahead of the product. Using it today means writing entries by hand, piping names into a
-  test runner and wiring a CI `if`. Every item below either removes a step from that path or gives a new
-  audience a reason to start on it.
+- Shipped since 0.1: `affected tests` with runner configs and formats, the GitHub Action with shadow
+  mode, PR comment and ledger, links and repos, `--explain`, the MCP server, `affected coverage`, E2E
+  through observed edges, stacked-PR bases and a Jest worker coverage collector.
+- Next: the Selection Bench, the daemon, the 1.0 scale items and the correctness backlog below.
 
 ## The bet
 
