@@ -341,6 +341,10 @@ impl<'c, S: Source> Walker<'c, S> {
         &self.source
     }
 
+    pub(crate) fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
     fn resolver(&self, context: &Context, mode: Mode) -> Arc<ResolverGeneric<S>> {
         let mut resolvers = self.resolvers.lock().unwrap_or_else(PoisonError::into_inner);
         let resolver = resolvers.entry((context.clone(), mode)).or_insert_with(|| {

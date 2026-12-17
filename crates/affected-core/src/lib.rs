@@ -383,7 +383,14 @@ fn analyze_trees(
     for (_, entry) in entries {
         ensure_exists(entry, head.source(), base.as_ref().map(Walker::source))?;
     }
-    let locks = lockfile::compare(root, head.source(), base.as_ref().map(Walker::source), &changed);
+    let locks = lockfile::compare(
+        root,
+        head.source(),
+        base.as_ref().map(Walker::source),
+        head.workspace(),
+        base.as_ref().map(Walker::workspace),
+        &changed,
+    );
     changed.extend(graph::changed_dependencies(head.source(), base.as_ref().map(Walker::source), &changed));
     // Another repository's lockfile and manifests say nothing about what is installed here.
     changed.extend(foreign.iter().cloned());

@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Stop pnpm `link:` propagation over-selecting: an importer's `devDependencies` no longer
+  propagate to the workspace packages linking to it, and a workspace package whose entry
+  points all resolve to source hits through its own dependency nodes instead of every
+  `link:` dependent. Packages with no source, or with some unsourced entry points, keep
+  propagating their runtime closure.
+
 ## [0.7.1] - 2026-12-14
 
 - Docs: examples use a neutral `api` entry.

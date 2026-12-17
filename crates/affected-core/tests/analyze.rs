@@ -646,6 +646,170 @@ fn pnpm_v6_lockfile_selects_transitive_consumers() {
 }
 
 #[test]
+fn pnpm_link_propagation_skips_dev_dependencies_and_source_followed_packages() {
+    let lock = "pnpm-lock.yaml";
+    let fixture = "\
+lockfileVersion: '9.0'
+
+importers:
+
+  .: {}
+
+  packages/shared:
+    dependencies:
+      marked:
+        specifier: 18.0.7
+        version: 18.0.7
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/ui:
+    dependencies:
+      '@ws/shared':
+        specifier: workspace:*
+        version: link:../shared
+      lucide-react:
+        specifier: 0.468.0
+        version: 0.468.0
+    devDependencies:
+      '@types/react':
+        specifier: 19.0.0
+        version: 19.0.0
+
+  packages/opaque:
+    dependencies:
+      is-odd:
+        specifier: 3.0.1
+        version: 3.0.1
+
+  packages/mixed:
+    dependencies:
+      marked:
+        specifier: 18.0.7
+        version: 18.0.7
+
+  apps/web:
+    dependencies:
+      '@ws/opaque':
+        specifier: workspace:*
+        version: link:../../packages/opaque
+      '@ws/mixed':
+        specifier: workspace:*
+        version: link:../../packages/mixed
+      '@ws/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      '@ws/ui':
+        specifier: workspace:*
+        version: link:../../packages/ui
+
+packages:
+
+  '@types/react@19.0.0':
+    resolution: {integrity: sha512-types}
+
+  is-number@6.0.0:
+    resolution: {integrity: sha512-isnum}
+
+  is-odd@3.0.1:
+    resolution: {integrity: sha512-isodd}
+
+  lucide-react@0.468.0:
+    resolution: {integrity: sha512-lucide}
+
+  marked@18.0.7:
+    resolution: {integrity: sha512-marked}
+
+  typescript@5.9.3:
+    resolution: {integrity: sha512-ts}
+
+snapshots:
+
+  '@types/react@19.0.0': {}
+
+  is-number@6.0.0: {}
+
+  is-odd@3.0.1:
+    dependencies:
+      is-number: 6.0.0
+
+  lucide-react@0.468.0: {}
+
+  marked@18.0.7: {}
+
+  typescript@5.9.3: {}
+";
+    let repo = Repo::new(&[
+        (".gitignore", "node_modules\ndist/\n"),
+        ("package.json", r#"{"private":true,"workspaces":["packages/*","apps/*"]}"#),
+        (
+            "packages/shared/package.json",
+            r#"{"name":"@ws/shared","exports":{".":"./src/index.ts","./chat":"./src/chat.ts"},"dependencies":{"marked":"18.0.7"},"devDependencies":{"typescript":"5.9.3"}}"#,
+        ),
+        ("packages/shared/src/index.ts", "export const shared = 1;\n"),
+        ("packages/shared/src/chat.ts", "import 'marked';\n"),
+        ("packages/shared/tooling.ts", "import 'typescript';\n"),
+        (
+            "packages/ui/package.json",
+            r#"{"name":"@ws/ui","exports":{"./button":"./src/button.ts","./icon":"./src/icon.ts"},"dependencies":{"@ws/shared":"workspace:*","lucide-react":"0.468.0"},"devDependencies":{"@types/react":"19.0.0"}}"#,
+        ),
+        ("packages/ui/src/button.ts", "import '@ws/shared';\nexport const button = 1;\n"),
+        ("packages/ui/src/icon.ts", "import 'lucide-react';\nexport const icon = 1;\n"),
+        ("packages/opaque/package.json", r#"{"name":"@ws/opaque","dependencies":{"is-odd":"3.0.1"}}"#),
+        ("packages/opaque/opaque.mjs", "import 'is-odd';\n"),
+        (
+            "packages/mixed/package.json",
+            r#"{"name":"@ws/mixed","exports":{".":"./src/index.ts","./legacy":"./dist/legacy.js"},"dependencies":{"marked":"18.0.7"}}"#,
+        ),
+        ("packages/mixed/src/index.ts", "export const mixed = 1;\n"),
+        (
+            "apps/web/package.json",
+            r#"{"name":"@ws/web","dependencies":{"@ws/mixed":"workspace:*","@ws/opaque":"workspace:*","@ws/shared":"workspace:*","@ws/ui":"workspace:*"}}"#,
+        ),
+        ("apps/web/button.test.ts", "import '@ws/ui/button';\n"),
+        ("apps/web/icon.test.ts", "import '@ws/ui/icon';\n"),
+        ("apps/web/shared.test.ts", "import '@ws/shared';\n"),
+        ("apps/web/chat.test.ts", "import '@ws/shared/chat';\n"),
+        ("apps/web/opaque.test.ts", "import '@ws/opaque';\n"),
+        ("apps/web/legacy.test.ts", "import '@ws/mixed/legacy';\n"),
+        (lock, fixture),
+    ]);
+    for (name, dir) in [
+        ("@ws/shared", "packages/shared"),
+        ("@ws/ui", "packages/ui"),
+        ("@ws/opaque", "packages/opaque"),
+        ("@ws/mixed", "packages/mixed"),
+    ] {
+        let link = repo.path().join("apps/web/node_modules").join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink_dir(&repo.path().join(dir), &link);
+    }
+    let mut options = Options::new(repo.path()).base("main");
+    for (name, file) in [
+        ("button", "apps/web/button.test.ts"),
+        ("icon", "apps/web/icon.test.ts"),
+        ("shared", "apps/web/shared.test.ts"),
+        ("chat", "apps/web/chat.test.ts"),
+        ("opaque", "apps/web/opaque.test.ts"),
+        ("legacy", "apps/web/legacy.test.ts"),
+        ("tooling", "packages/shared/tooling.ts"),
+    ] {
+        options = options.entry(name, Entry::Files(vec![file.into()]));
+    }
+
+    // A linked package's devDependencies are not installed for its dependents.
+    assert_eq!(selected(&repo, &options, lock, &fixture.replace("sha512-ts", "sha512-x")), ["tooling"]);
+    assert!(selected(&repo, &options, lock, &fixture.replace("sha512-types", "sha512-x")).is_empty());
+    // Source-followed packages already reach their own dependency nodes through their imports.
+    assert_eq!(selected(&repo, &options, lock, &fixture.replace("sha512-marked", "sha512-x")), ["chat", "legacy"]);
+    assert_eq!(selected(&repo, &options, lock, &fixture.replace("sha512-lucide", "sha512-x")), ["icon"]);
+    // A workspace package with no source to follow still propagates its runtime closure.
+    assert_eq!(selected(&repo, &options, lock, &fixture.replace("sha512-isnum", "sha512-x")), ["opaque"]);
+}
+
+#[test]
 fn pnpm_lockfiles_it_cannot_compare_select_every_entry() {
     let lock = "pnpm-lock.yaml";
     let (repo, options) = workspace(lock, PNPM_V9);

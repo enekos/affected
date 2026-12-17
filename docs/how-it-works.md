@@ -97,9 +97,12 @@ in `why`.
   (`pnpm-lock.yaml`, v6 and v9) and Yarn Berry (`yarn.lock`, v2+). A dependency hits when its own
   resolution changes or anything it transitively reaches does, peer-resolved snapshots included, so a
   transitive bump hits the files importing the package that pulls it in. A change to a linked workspace
-  package's resolutions also hits its `link:` dependents. Settings, overrides, patches, an unknown format
-  version, Yarn classic (v1, which records no peer or workspace information) and Bun lockfiles select
-  every entry.
+  package's runtime resolutions also hits its `link:` dependents unless every entry point of that
+  package resolves to source (in which case imports already reach its own dependency nodes, and
+  packages with unsourced entry points keep propagating). A pnpm importer's devDependencies never
+  propagate to its dependents; Yarn Berry merges workspace devDependencies into `dependencies`, so
+  they still propagate there. Settings, overrides, patches, an unknown format version, Yarn classic
+  (v1, which records no peer or workspace information) and Bun lockfiles select every entry.
 - **Submodules**: a diff that moves a submodule pointer lists only the submodule's directory, so that
   directory counts as every file below it changed: an entry reaching any of them is hit, with the
   submodule as the changed input. Both graphs read submodule files from its checkout, since the base
