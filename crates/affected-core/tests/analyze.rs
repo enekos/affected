@@ -490,9 +490,7 @@ fn npm_lockfile_follows_transitive_consumers_and_falls_back_without_a_comparable
     assert!(!report.entries[1].is_hit());
     repo.write(&[("package-lock.json", "{}")]);
     assert!(analyze(&options).unwrap().entries.iter().all(EntryReport::is_hit));
-    assert!(
-        analyze(&options.clone().changed(vec!["yarn.lock".into()])).unwrap().entries.iter().all(EntryReport::is_hit)
-    );
+    assert!(analyze(&options.changed(vec!["yarn.lock".into()])).unwrap().entries.iter().all(EntryReport::is_hit));
 }
 
 #[test]
@@ -892,7 +890,7 @@ fn a_link_reaches_the_changes_of_another_repository() {
     explicit.repos[0].changed = Some(vec!["proto/user.proto".into()]);
     assert!(run(&explicit).entries[0].is_hit());
 
-    let mut unknown = options.clone();
+    let mut unknown = options;
     unknown.repos[0].base = Some("no-such-branch".into());
     assert!(analyze(&unknown).is_err());
 }

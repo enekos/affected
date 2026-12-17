@@ -162,9 +162,8 @@ pub fn measure(options: &Options) -> Result<Report, Error> {
     let mut warnings = ingested.warnings;
 
     let changes = match (&options.base, &git) {
-        (Base::None, _) => None,
+        (Base::None, _) | (Base::Guessed(_), None) => None,
         (Base::Named(_), None) => return Err(Error::Git("not a git repository".to_owned())),
-        (Base::Guessed(_), None) => None,
         (Base::Named(base), Some(git)) => Some((base.as_str(), git.changes(base, options.committed)?)),
         (Base::Guessed(base), Some(git)) => match git.changes(base, options.committed) {
             Ok(changes) => Some((base.as_str(), changes)),
