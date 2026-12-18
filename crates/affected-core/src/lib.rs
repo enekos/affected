@@ -377,13 +377,22 @@ fn analyze_trees(
     // Two committed snapshots can both differ from disk *and* from one another.
     let cache = if options.uncommitted { &head_cache } else { &base_cache };
     let Scope { cwd, root, links, foreign, git } = scope;
-    let shared = Shared { root, cwd, types: options.types, trace: &options.trace, links, foreign, git: *git };
+    let locks = lockfile::compare(root, &tree, base_tree.as_ref(), &changed);
+    let shared = Shared {
+        root,
+        cwd,
+        types: options.types,
+        trace: &options.trace,
+        links,
+        foreign,
+        git: *git,
+        pnpm_links: &locks.pnpm_links,
+    };
     let head = Walker::new(tree, &head_cache, "head", &shared);
     let base = base_tree.map(|tree| Walker::new(tree, cache, "base", &shared));
     for (_, entry) in entries {
         ensure_exists(entry, head.source(), base.as_ref().map(Walker::source))?;
     }
-    let locks = lockfile::compare(root, head.source(), base.as_ref().map(Walker::source), &changed);
     changed.extend(graph::changed_dependencies(head.source(), base.as_ref().map(Walker::source), &changed));
     // Another repository's lockfile and manifests say nothing about what is installed here.
     changed.extend(foreign.iter().cloned());
@@ -574,12 +583,11 @@ fn report(
                 consider(chain, "lockfile", Some(side), vec![]);
             }
         }
-        for (node, lock) in &locks.dependencies {
-            if let Some(mut chain) = graph.chain(node) {
-                hits.insert(relative(cwd, lock));
-                chain.push(lock.clone());
-                consider(chain, "lockfile", Some(side), vec![]);
-            }
+        let direct = locks.dependencies.iter().filter_map(|(node, lock)| Some((graph.chain(node)?, lock)));
+        for (mut chain, lock) in direct.chain(graph.propagated_locks()) {
+            hits.insert(relative(cwd, lock));
+            chain.push(lock.clone());
+            consider(chain, "lockfile", Some(side), vec![]);
         }
     }
     diagnostics.sort_by(|a, b| (&a.file, &a.expression, &a.revision).cmp(&(&b.file, &b.expression, &b.revision)));

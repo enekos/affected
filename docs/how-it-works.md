@@ -96,10 +96,16 @@ in `why`.
 - **Lockfile** changes are compared on both revisions for npm (`package-lock.json`, v2/v3), pnpm
   (`pnpm-lock.yaml`, v6 and v9) and Yarn Berry (`yarn.lock`, v2+). A dependency hits when its own
   resolution changes or anything it transitively reaches does, peer-resolved snapshots included, so a
-  transitive bump hits the files importing the package that pulls it in. A change to a linked workspace
-  package's resolutions also hits its `link:` dependents. Settings, overrides, patches, an unknown format
-  version, Yarn classic (v1, which records no peer or workspace information) and Bun lockfiles select
-  every entry.
+  transitive bump hits the files importing the package that pulls it in.
+  Settings, overrides, patches, an unknown format version, Yarn classic (v1, which records no peer
+  or workspace information) and Bun lockfiles select every entry.
+- **pnpm workspace links** use the source reached by each import on each revision. If only
+  `@ws/ui/icon` imports `lucide-react`, a bump to `lucide-react` can skip tests that import only
+  `@ws/ui/button`. If a requested export or condition cannot be traced to source, the test still
+  counts as a consumer of the linked package's runtime and optional dependencies, including
+  transitive ones. Changes to the link itself always count. A dev-only bump hits files importing
+  that dependency directly, without spreading to every package that links to the workspace.
+  Yarn Berry records workspace dev and runtime dependencies together, so both still propagate.
 - **Submodules**: a diff that moves a submodule pointer lists only the submodule's directory, so that
   directory counts as every file below it changed: an entry reaching any of them is hit, with the
   submodule as the changed input. Both graphs read submodule files from its checkout, since the base

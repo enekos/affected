@@ -1,0 +1,73 @@
+{
+  "description": "A pnpm bump selects the importing subpath and local tooling. A generated intermediary can also import that subpath, so keep its consumers.",
+  "base": {
+    ".gitignore": "node_modules\ndist/\n",
+    "package.json": {
+      "private": true,
+      "workspaces": ["packages/*", "apps/*"]
+    },
+    "tsconfig.json": "{}\n",
+    "packages/shared/package.json": {
+      "name": "@ws/shared",
+      "exports": {
+        ".": "./src/index.ts",
+        "./chat": "./src/chat.ts"
+      },
+      "dependencies": {
+        "marked": "18.0.7"
+      },
+      "devDependencies": {
+        "typescript": "5.9.3"
+      }
+    },
+    "packages/shared/src/index.ts": "export const shared = 1\n",
+    "packages/shared/src/chat.ts": "import 'marked'\n",
+    "packages/shared/tooling.ts": "import 'typescript'\n",
+    "packages/opaque/package.json": {
+      "name": "@ws/opaque",
+      "main": "./dist/index.js",
+      "dependencies": {
+        "@ws/shared": "workspace:*"
+      }
+    },
+    "packages/opaque/dist/index.js": "module.exports = require('@ws/shared/chat')\n",
+    "apps/web/package.json": {
+      "name": "@ws/web",
+      "dependencies": {
+        "@ws/shared": "workspace:*",
+        "@ws/opaque": "workspace:*"
+      }
+    },
+    "apps/web/shared.test.ts": "import '@ws/shared'\n",
+    "apps/web/chat.test.ts": "import '@ws/shared/chat'\n",
+    "apps/web/opaque.test.ts": "import '@ws/opaque'\n",
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  packages/shared:\n    dependencies:\n      marked:\n        specifier: 18.0.7\n        version: 18.0.7\n    devDependencies:\n      typescript:\n        specifier: 5.9.3\n        version: 5.9.3\n\n  packages/opaque:\n    dependencies:\n      '@ws/shared':\n        specifier: workspace:*\n        version: link:../shared\n\n  apps/web:\n    dependencies:\n      '@ws/opaque':\n        specifier: workspace:*\n        version: link:../../packages/opaque\n      '@ws/shared':\n        specifier: workspace:*\n        version: link:../../packages/shared\n\npackages:\n\n  marked@18.0.7:\n    resolution: {integrity: sha512-marked}\n\n  typescript@5.9.3:\n    resolution: {integrity: sha512-ts}\n\nsnapshots:\n\n  marked@18.0.7: {}\n\n  typescript@5.9.3: {}\n"
+  },
+  "symlinks": {
+    "node_modules/@ws/shared": "../../packages/shared",
+    "node_modules/@ws/opaque": "../../packages/opaque"
+  },
+  "change": [
+    {
+      "op": "edit",
+      "path": "pnpm-lock.yaml",
+      "content": "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  packages/shared:\n    dependencies:\n      marked:\n        specifier: 18.0.7\n        version: 18.0.7\n    devDependencies:\n      typescript:\n        specifier: 5.9.3\n        version: 5.9.3\n\n  packages/opaque:\n    dependencies:\n      '@ws/shared':\n        specifier: workspace:*\n        version: link:../shared\n\n  apps/web:\n    dependencies:\n      '@ws/opaque':\n        specifier: workspace:*\n        version: link:../../packages/opaque\n      '@ws/shared':\n        specifier: workspace:*\n        version: link:../../packages/shared\n\npackages:\n\n  marked@18.0.7:\n    resolution: {integrity: sha512-marked2}\n\n  typescript@5.9.3:\n    resolution: {integrity: sha512-ts2}\n\nsnapshots:\n\n  marked@18.0.7: {}\n\n  typescript@5.9.3: {}\n"
+    }
+  ],
+  "entries": {
+    "shared": "apps/web/shared.test.ts",
+    "chat": "apps/web/chat.test.ts",
+    "opaque": "apps/web/opaque.test.ts",
+    "tooling": "packages/shared/tooling.ts"
+  },
+  "expect": {
+    "hit": [
+      "chat",
+      "opaque",
+      "tooling"
+    ],
+    "notHit": [
+      "shared"
+    ]
+  }
+}

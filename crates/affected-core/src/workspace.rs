@@ -35,7 +35,15 @@ const SOURCES: [&str; 8] = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs"
 const SOURCE_DIR: &str = "src";
 
 /// Source files per (package name, subpath).
-type SourceCache = FxHashMap<(String, String), Arc<[PathBuf]>>;
+type SourceCache = FxHashMap<(String, String), Arc<Sources>>;
+
+#[derive(Debug, Default)]
+pub(crate) struct Sources {
+    pub(crate) files: Vec<PathBuf>,
+    /// Every declared target of this subpath mapped to a file, or we found a
+    /// conventional entry for a package with no declared entry point.
+    pub(crate) complete: bool,
+}
 
 /// One package the workspace globs match.
 #[derive(Debug)]
@@ -117,15 +125,15 @@ impl Workspace {
 
     /// The source files standing for `request`, a subpath of workspace package `name`:
     /// empty when nothing maps.
-    pub(crate) fn sources<S: Source>(&self, source: &S, name: &str, request: &str) -> Arc<[PathBuf]> {
-        let Some(package) = self.packages.get(name) else { return Arc::from([]) };
+    pub(crate) fn sources<S: Source>(&self, source: &S, name: &str, request: &str) -> Arc<Sources> {
+        let Some(package) = self.packages.get(name) else { return Arc::default() };
         let subpath = format!(".{}", request.get(name.len()..).unwrap_or_default());
         let key = (name.to_owned(), subpath);
         // Poison means another reader panicked; the map still only holds complete entries.
         if let Some(cached) = self.sources.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
             return Arc::clone(cached);
         }
-        let found: Arc<[PathBuf]> = package.sources(source, &key.1).into();
+        let found = Arc::new(package.sources(source, &key.1));
         self.sources.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&found));
         found
     }
@@ -169,7 +177,7 @@ impl Package {
     /// `exports` targets, or the entry fields, that are source; a target in build output maps
     /// to the file it was built from, through the tsconfig's `outDir` → `rootDir` or else
     /// `src/`; failing both, `src/index.*` or `src/<subpath>.*`.
-    fn sources<S: Source>(&self, source: &S, subpath: &str) -> Vec<PathBuf> {
+    fn sources<S: Source>(&self, source: &S, subpath: &str) -> Sources {
         let targets = match &self.exports {
             Some(exports) => manifest::condition_targets(exports, subpath, true, &[]),
             None if subpath == "." => self.entries.clone(),
@@ -193,13 +201,16 @@ impl Package {
             };
             found.extend(file);
         }
+        // Count before deduplication: several conditions can name the same source.
+        let mapped = found.len() == targets.len();
         if found.is_empty() {
             let rest = subpath.strip_prefix("./").unwrap_or("index");
             found.extend(probe(source, &self.source_root().join(rest)));
         }
         found.sort();
         found.dedup();
-        found
+        let complete = mapped && !found.is_empty() && (!targets.is_empty() || self.exports.is_none());
+        Sources { files: found, complete }
     }
 }
 

@@ -646,6 +646,115 @@ fn pnpm_v6_lockfile_selects_transitive_consumers() {
 }
 
 #[test]
+fn pnpm_dev_only_changes_stop_at_the_importer_but_optional_changes_propagate() {
+    let lock = "pnpm-lock.yaml";
+    for fixture in [PNPM_V6, PNPM_V9] {
+        for (section, expected) in [("devDependencies", vec!["b"]), ("optionalDependencies", vec!["link", "b"])] {
+            let contents = fixture.replace("packages/b:\n    dependencies:", &format!("packages/b:\n    {section}:"));
+            let (repo, options) = workspace(lock, &contents);
+            let manifest = format!(r#"{{"name":"@ws/b","{section}":{{"is-odd":"3.0.1"}}}}"#);
+            repo.write(&[("packages/b/package.json", &manifest)]);
+            repo.commit("match the lockfile section");
+            // Nothing maps @ws/b to source, so only the kind of dependency can stop propagation.
+            let transitive = contents.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+            assert_eq!(selected(&repo, &options, lock, &transitive), expected);
+            let direct = contents.replace("3.0.1", "3.0.2");
+            assert_eq!(selected(&repo, &options, lock, &direct), expected);
+        }
+    }
+}
+
+#[test]
+fn pnpm_checks_the_imported_subpath_before_skipping_a_link() {
+    let lock = "pnpm-lock.yaml";
+    let (repo, options) = workspace(lock, PNPM_V9);
+    repo.write(&[
+        (
+            "packages/b/package.json",
+            r#"{"name":"@ws/b","exports":{"./*":"./dist/*.js"},"dependencies":{"is-odd":"3.0.1"}}"#,
+        ),
+        ("packages/b/src/button.ts", "export const button = 1"),
+        ("packages/b/src/chat.ts", "import 'is-odd'"),
+        ("packages/a/button.ts", "import '@ws/b/button'"),
+        ("packages/a/chat.ts", "import '@ws/b/chat'"),
+        ("packages/a/link.mjs", "import '@ws/b/legacy'"),
+        ("packages/a/both.ts", "import '@ws/b/button'; import './link.mjs'"),
+    ]);
+    repo.commit("workspace with a partially built wildcard export");
+    let options = options
+        .entry("button", Entry::Files(vec!["packages/a/button.ts".into()]))
+        .entry("chat", Entry::Files(vec!["packages/a/chat.ts".into()]))
+        .entry("both", Entry::Files(vec!["packages/a/both.ts".into()]));
+    let deep = PNPM_V9.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+    assert_eq!(selected(&repo, &options, lock, &deep), ["link", "b", "chat", "both"]);
+    let report = analyze(&options).unwrap();
+    let chain = |name| &report.entries.iter().find(|e| e.name == name).unwrap().chain;
+    assert_eq!(
+        chain("chat"),
+        &["packages/a/chat.ts", "packages/b/src/chat.ts", "packages/b/package.json#is-odd", lock]
+    );
+    // The fallback belongs to the legacy import, even with a shorter path via button.
+    assert_eq!(chain("both"), &["packages/a/both.ts", "packages/a/link.mjs", "packages/a/package.json#@ws/b", lock]);
+
+    // A change to the link itself still affects every subpath.
+    let moved = PNPM_V9.replace("link:../b", "link:../c");
+    assert_eq!(selected(&repo, &options, lock, &moved), ["link", "button", "chat", "both"]);
+}
+
+#[test]
+fn pnpm_keeps_the_link_when_one_condition_is_unmapped_on_either_revision() {
+    let lock = "pnpm-lock.yaml";
+    let (repo, options) = workspace(lock, PNPM_V9);
+    repo.write(&[
+        (
+            "packages/b/package.json",
+            r#"{
+                "name":"@ws/b",
+                "exports":{"browser":"./dist/browser.js","default":"./src/index.ts"},
+                "dependencies":{"is-odd":"3.0.1"}
+            }"#,
+        ),
+        ("packages/b/src/index.ts", "export const b = 1"),
+    ]);
+    repo.commit("only the default export maps to source");
+    // Limit the changed inputs to the lockfile so the new source can't cause a graph hit.
+    let options = options.changed(vec![lock.into()]);
+    let deep = PNPM_V9.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+    let browser = "packages/b/src/browser.ts";
+    repo.write(&[(browser, "export const browser = 1")]);
+    assert_eq!(selected(&repo, &options, lock, &deep), ["link", "b"]);
+    assert_eq!(analyze(&options).unwrap().entries[2].revision.as_deref(), Some("base"));
+    repo.write(&[(lock, PNPM_V9)]);
+    repo.commit("both conditions map to source");
+    assert_eq!(selected(&repo, &options, lock, &deep), ["b"]);
+    repo.remove(browser);
+    assert_eq!(selected(&repo, &options, lock, &deep), ["link", "b"]);
+    assert_eq!(analyze(&options).unwrap().entries[2].revision.as_deref(), Some("head"));
+}
+
+#[test]
+fn pnpm_declarations_alone_do_not_prove_runtime_source_is_followed() {
+    let lock = "pnpm-lock.yaml";
+    let (repo, options) = workspace(lock, PNPM_V9);
+    repo.write(&[
+        ("packages/b/package.json", r#"{"name":"@ws/b","types":"./index.d.ts","dependencies":{"is-odd":"3.0.1"}}"#),
+        ("packages/b/index.d.ts", "export declare const b: number"),
+    ]);
+    repo.commit("only declarations are checked in");
+    let deep = PNPM_V9.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+    assert_eq!(selected(&repo, &options, lock, &deep), ["link", "b"]);
+}
+
+#[test]
+fn yarn_keeps_workspace_propagation_even_when_source_is_available() {
+    let lock = "yarn.lock";
+    let (repo, options) = workspace(lock, YARN_BERRY);
+    repo.write(&[("packages/b/src/index.ts", "export const b = 1")]);
+    repo.commit("workspace with source");
+    assert_eq!(selected(&repo, &options, lock, &YARN_BERRY.replace("10c0/5da4c6840152", "10c0/x")), ["link", "b"]);
+}
+
+#[test]
 fn pnpm_lockfiles_it_cannot_compare_select_every_entry() {
     let lock = "pnpm-lock.yaml";
     let (repo, options) = workspace(lock, PNPM_V9);

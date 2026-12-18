@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- Reduce unnecessary test selection after pnpm lockfile changes. A workspace package's
+  dev-only bumps stay local. For runtime bumps, `affected` follows the imported subpath
+  to source and keeps the full `link:` fallback when it cannot trace that subpath.
+
 ## [0.7.1] - 2026-12-14
 
 - Docs: examples use a neutral `api` entry.
