@@ -60,6 +60,11 @@ pub(crate) fn is_parseable(path: &Path) -> bool {
     SourceType::from_path(path).is_ok() || is_component(path)
 }
 
+/// A declaration file alone cannot show which packages the implementation imports.
+pub(crate) fn is_implementation(path: &Path) -> bool {
+    is_component(path) || SourceType::from_path(path).is_ok_and(|kind| !kind.is_typescript_definition())
+}
+
 /// Every module request in `source`: static imports and re-exports, `import()`,
 /// `require()`, `import x = require()`, `import('…')` types, triple-slash references,
 /// test-runner mocks, globs and asset paths.

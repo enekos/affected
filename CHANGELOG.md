@@ -6,11 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-- Stop pnpm `link:` propagation over-selecting: an importer's `devDependencies` no longer
-  propagate to the workspace packages linking to it, and a workspace package whose entry
-  points all resolve to source hits through its own dependency nodes instead of every
-  `link:` dependent. Packages with no source, or with some unsourced entry points, keep
-  propagating their runtime closure.
+- Reduce unnecessary test selection after pnpm lockfile changes. A workspace package's
+  dev-only bumps stay local. For runtime bumps, `affected` follows the imported subpath
+  to source and keeps the full `link:` fallback when it cannot trace that subpath.
 
 ## [0.7.1] - 2026-12-14
 

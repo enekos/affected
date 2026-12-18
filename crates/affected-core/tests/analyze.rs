@@ -646,167 +646,112 @@ fn pnpm_v6_lockfile_selects_transitive_consumers() {
 }
 
 #[test]
-fn pnpm_link_propagation_skips_dev_dependencies_and_source_followed_packages() {
+fn pnpm_dev_only_changes_stop_at_the_importer_but_optional_changes_propagate() {
     let lock = "pnpm-lock.yaml";
-    let fixture = "\
-lockfileVersion: '9.0'
+    for fixture in [PNPM_V6, PNPM_V9] {
+        for (section, expected) in [("devDependencies", vec!["b"]), ("optionalDependencies", vec!["link", "b"])] {
+            let contents = fixture.replace("packages/b:\n    dependencies:", &format!("packages/b:\n    {section}:"));
+            let (repo, options) = workspace(lock, &contents);
+            let manifest = format!(r#"{{"name":"@ws/b","{section}":{{"is-odd":"3.0.1"}}}}"#);
+            repo.write(&[("packages/b/package.json", &manifest)]);
+            repo.commit("match the lockfile section");
+            // Nothing maps @ws/b to source, so only the kind of dependency can stop propagation.
+            let transitive = contents.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+            assert_eq!(selected(&repo, &options, lock, &transitive), expected);
+            let direct = contents.replace("3.0.1", "3.0.2");
+            assert_eq!(selected(&repo, &options, lock, &direct), expected);
+        }
+    }
+}
 
-importers:
-
-  .: {}
-
-  packages/shared:
-    dependencies:
-      marked:
-        specifier: 18.0.7
-        version: 18.0.7
-    devDependencies:
-      typescript:
-        specifier: 5.9.3
-        version: 5.9.3
-
-  packages/ui:
-    dependencies:
-      '@ws/shared':
-        specifier: workspace:*
-        version: link:../shared
-      lucide-react:
-        specifier: 0.468.0
-        version: 0.468.0
-    devDependencies:
-      '@types/react':
-        specifier: 19.0.0
-        version: 19.0.0
-
-  packages/opaque:
-    dependencies:
-      is-odd:
-        specifier: 3.0.1
-        version: 3.0.1
-
-  packages/mixed:
-    dependencies:
-      marked:
-        specifier: 18.0.7
-        version: 18.0.7
-
-  apps/web:
-    dependencies:
-      '@ws/opaque':
-        specifier: workspace:*
-        version: link:../../packages/opaque
-      '@ws/mixed':
-        specifier: workspace:*
-        version: link:../../packages/mixed
-      '@ws/shared':
-        specifier: workspace:*
-        version: link:../../packages/shared
-      '@ws/ui':
-        specifier: workspace:*
-        version: link:../../packages/ui
-
-packages:
-
-  '@types/react@19.0.0':
-    resolution: {integrity: sha512-types}
-
-  is-number@6.0.0:
-    resolution: {integrity: sha512-isnum}
-
-  is-odd@3.0.1:
-    resolution: {integrity: sha512-isodd}
-
-  lucide-react@0.468.0:
-    resolution: {integrity: sha512-lucide}
-
-  marked@18.0.7:
-    resolution: {integrity: sha512-marked}
-
-  typescript@5.9.3:
-    resolution: {integrity: sha512-ts}
-
-snapshots:
-
-  '@types/react@19.0.0': {}
-
-  is-number@6.0.0: {}
-
-  is-odd@3.0.1:
-    dependencies:
-      is-number: 6.0.0
-
-  lucide-react@0.468.0: {}
-
-  marked@18.0.7: {}
-
-  typescript@5.9.3: {}
-";
-    let repo = Repo::new(&[
-        (".gitignore", "node_modules\ndist/\n"),
-        ("package.json", r#"{"private":true,"workspaces":["packages/*","apps/*"]}"#),
+#[test]
+fn pnpm_checks_the_imported_subpath_before_skipping_a_link() {
+    let lock = "pnpm-lock.yaml";
+    let (repo, options) = workspace(lock, PNPM_V9);
+    repo.write(&[
         (
-            "packages/shared/package.json",
-            r#"{"name":"@ws/shared","exports":{".":"./src/index.ts","./chat":"./src/chat.ts"},"dependencies":{"marked":"18.0.7"},"devDependencies":{"typescript":"5.9.3"}}"#,
+            "packages/b/package.json",
+            r#"{"name":"@ws/b","exports":{"./*":"./dist/*.js"},"dependencies":{"is-odd":"3.0.1"}}"#,
         ),
-        ("packages/shared/src/index.ts", "export const shared = 1;\n"),
-        ("packages/shared/src/chat.ts", "import 'marked';\n"),
-        ("packages/shared/tooling.ts", "import 'typescript';\n"),
-        (
-            "packages/ui/package.json",
-            r#"{"name":"@ws/ui","exports":{"./button":"./src/button.ts","./icon":"./src/icon.ts"},"dependencies":{"@ws/shared":"workspace:*","lucide-react":"0.468.0"},"devDependencies":{"@types/react":"19.0.0"}}"#,
-        ),
-        ("packages/ui/src/button.ts", "import '@ws/shared';\nexport const button = 1;\n"),
-        ("packages/ui/src/icon.ts", "import 'lucide-react';\nexport const icon = 1;\n"),
-        ("packages/opaque/package.json", r#"{"name":"@ws/opaque","dependencies":{"is-odd":"3.0.1"}}"#),
-        ("packages/opaque/opaque.mjs", "import 'is-odd';\n"),
-        (
-            "packages/mixed/package.json",
-            r#"{"name":"@ws/mixed","exports":{".":"./src/index.ts","./legacy":"./dist/legacy.js"},"dependencies":{"marked":"18.0.7"}}"#,
-        ),
-        ("packages/mixed/src/index.ts", "export const mixed = 1;\n"),
-        (
-            "apps/web/package.json",
-            r#"{"name":"@ws/web","dependencies":{"@ws/mixed":"workspace:*","@ws/opaque":"workspace:*","@ws/shared":"workspace:*","@ws/ui":"workspace:*"}}"#,
-        ),
-        ("apps/web/button.test.ts", "import '@ws/ui/button';\n"),
-        ("apps/web/icon.test.ts", "import '@ws/ui/icon';\n"),
-        ("apps/web/shared.test.ts", "import '@ws/shared';\n"),
-        ("apps/web/chat.test.ts", "import '@ws/shared/chat';\n"),
-        ("apps/web/opaque.test.ts", "import '@ws/opaque';\n"),
-        ("apps/web/legacy.test.ts", "import '@ws/mixed/legacy';\n"),
-        (lock, fixture),
+        ("packages/b/src/button.ts", "export const button = 1"),
+        ("packages/b/src/chat.ts", "import 'is-odd'"),
+        ("packages/a/button.ts", "import '@ws/b/button'"),
+        ("packages/a/chat.ts", "import '@ws/b/chat'"),
+        ("packages/a/link.mjs", "import '@ws/b/legacy'"),
+        ("packages/a/both.ts", "import '@ws/b/button'; import './link.mjs'"),
     ]);
-    for (name, dir) in [
-        ("@ws/shared", "packages/shared"),
-        ("@ws/ui", "packages/ui"),
-        ("@ws/opaque", "packages/opaque"),
-        ("@ws/mixed", "packages/mixed"),
-    ] {
-        let link = repo.path().join("apps/web/node_modules").join(name);
-        fs::create_dir_all(link.parent().unwrap()).unwrap();
-        symlink_dir(&repo.path().join(dir), &link);
-    }
-    let mut options = Options::new(repo.path()).base("main");
-    for (name, file) in [
-        ("button", "apps/web/button.test.ts"),
-        ("icon", "apps/web/icon.test.ts"),
-        ("shared", "apps/web/shared.test.ts"),
-        ("chat", "apps/web/chat.test.ts"),
-        ("opaque", "apps/web/opaque.test.ts"),
-        ("legacy", "apps/web/legacy.test.ts"),
-        ("tooling", "packages/shared/tooling.ts"),
-    ] {
-        options = options.entry(name, Entry::Files(vec![file.into()]));
-    }
+    repo.commit("workspace with a partially built wildcard export");
+    let options = options
+        .entry("button", Entry::Files(vec!["packages/a/button.ts".into()]))
+        .entry("chat", Entry::Files(vec!["packages/a/chat.ts".into()]))
+        .entry("both", Entry::Files(vec!["packages/a/both.ts".into()]));
+    let deep = PNPM_V9.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+    assert_eq!(selected(&repo, &options, lock, &deep), ["link", "b", "chat", "both"]);
+    let report = analyze(&options).unwrap();
+    let chain = |name| &report.entries.iter().find(|e| e.name == name).unwrap().chain;
+    assert_eq!(
+        chain("chat"),
+        &["packages/a/chat.ts", "packages/b/src/chat.ts", "packages/b/package.json#is-odd", lock]
+    );
+    // The fallback belongs to the legacy import, even with a shorter path via button.
+    assert_eq!(chain("both"), &["packages/a/both.ts", "packages/a/link.mjs", "packages/a/package.json#@ws/b", lock]);
 
-    // A linked package's devDependencies are not installed for its dependents.
-    assert_eq!(selected(&repo, &options, lock, &fixture.replace("sha512-ts", "sha512-x")), ["tooling"]);
-    assert!(selected(&repo, &options, lock, &fixture.replace("sha512-types", "sha512-x")).is_empty());
-    // Source-followed packages already reach their own dependency nodes through their imports.
-    assert_eq!(selected(&repo, &options, lock, &fixture.replace("sha512-marked", "sha512-x")), ["chat", "legacy"]);
-    assert_eq!(selected(&repo, &options, lock, &fixture.replace("sha512-lucide", "sha512-x")), ["icon"]);
-    // A workspace package with no source to follow still propagates its runtime closure.
-    assert_eq!(selected(&repo, &options, lock, &fixture.replace("sha512-isnum", "sha512-x")), ["opaque"]);
+    // A change to the link itself still affects every subpath.
+    let moved = PNPM_V9.replace("link:../b", "link:../c");
+    assert_eq!(selected(&repo, &options, lock, &moved), ["link", "button", "chat", "both"]);
+}
+
+#[test]
+fn pnpm_keeps_the_link_when_one_condition_is_unmapped_on_either_revision() {
+    let lock = "pnpm-lock.yaml";
+    let (repo, options) = workspace(lock, PNPM_V9);
+    repo.write(&[
+        (
+            "packages/b/package.json",
+            r#"{
+                "name":"@ws/b",
+                "exports":{"browser":"./dist/browser.js","default":"./src/index.ts"},
+                "dependencies":{"is-odd":"3.0.1"}
+            }"#,
+        ),
+        ("packages/b/src/index.ts", "export const b = 1"),
+    ]);
+    repo.commit("only the default export maps to source");
+    // Limit the changed inputs to the lockfile so the new source can't cause a graph hit.
+    let options = options.changed(vec![lock.into()]);
+    let deep = PNPM_V9.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+    let browser = "packages/b/src/browser.ts";
+    repo.write(&[(browser, "export const browser = 1")]);
+    assert_eq!(selected(&repo, &options, lock, &deep), ["link", "b"]);
+    assert_eq!(analyze(&options).unwrap().entries[2].revision.as_deref(), Some("base"));
+    repo.write(&[(lock, PNPM_V9)]);
+    repo.commit("both conditions map to source");
+    assert_eq!(selected(&repo, &options, lock, &deep), ["b"]);
+    repo.remove(browser);
+    assert_eq!(selected(&repo, &options, lock, &deep), ["link", "b"]);
+    assert_eq!(analyze(&options).unwrap().entries[2].revision.as_deref(), Some("head"));
+}
+
+#[test]
+fn pnpm_declarations_alone_do_not_prove_runtime_source_is_followed() {
+    let lock = "pnpm-lock.yaml";
+    let (repo, options) = workspace(lock, PNPM_V9);
+    repo.write(&[
+        ("packages/b/package.json", r#"{"name":"@ws/b","types":"./index.d.ts","dependencies":{"is-odd":"3.0.1"}}"#),
+        ("packages/b/index.d.ts", "export declare const b: number"),
+    ]);
+    repo.commit("only declarations are checked in");
+    let deep = PNPM_V9.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+    assert_eq!(selected(&repo, &options, lock, &deep), ["link", "b"]);
+}
+
+#[test]
+fn yarn_keeps_workspace_propagation_even_when_source_is_available() {
+    let lock = "yarn.lock";
+    let (repo, options) = workspace(lock, YARN_BERRY);
+    repo.write(&[("packages/b/src/index.ts", "export const b = 1")]);
+    repo.commit("workspace with source");
+    assert_eq!(selected(&repo, &options, lock, &YARN_BERRY.replace("10c0/5da4c6840152", "10c0/x")), ["link", "b"]);
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -11,6 +12,7 @@ use crate::bindings::{Binding, Changes};
 use crate::git::Git;
 use crate::imports::{self, Kind, Specifier};
 use crate::links::{Links, Target};
+use crate::lockfile::PnpmLinks;
 use crate::manifest::{self, Manifests};
 use crate::source::{self, Source};
 use crate::tsconfig;
@@ -60,6 +62,8 @@ pub(crate) struct Graph {
     precise: FxHashMap<PathBuf, Option<Vec<PathBuf>>>,
     index: FxHashMap<PathBuf, usize>,
     pub(crate) unknown: Vec<(PathBuf, String)>,
+    /// First importer that couldn't follow each (dependency node, lockfile) to source.
+    propagated: BTreeMap<(PathBuf, PathBuf), usize>,
     /// Target node of each trace edge chosen by the breadth-first walk.
     pub(crate) traced: FxHashSet<PathBuf>,
     /// Likewise for each link.
@@ -107,6 +111,16 @@ impl Graph {
             return chain.clone();
         }
         self.file_chain(path)
+    }
+
+    /// The shortest chain to the dependency node itself could go through a
+    /// different, fully resolved subpath. Explain the request that needed the fallback.
+    pub(crate) fn propagated_locks(&self) -> impl Iterator<Item = (Vec<PathBuf>, &PathBuf)> {
+        self.propagated.iter().filter_map(|((node, lock), parent)| {
+            let mut chain = self.file_chain(self.files.get(*parent)?)?;
+            chain.push(node.clone());
+            Some((chain, lock))
+        })
     }
 
     fn file_chain(&self, path: &Path) -> Option<Vec<PathBuf>> {
@@ -266,6 +280,7 @@ struct Dependencies {
     /// Dependencies a link declares.
     linked: Vec<PathBuf>,
     unknown: Vec<String>,
+    propagated: Vec<(PathBuf, PathBuf)>,
 }
 
 #[derive(Default)]
@@ -285,6 +300,7 @@ pub(crate) struct Shared<'a> {
     pub(crate) types: bool,
     pub(crate) trace: &'a [TraceEdge],
     pub(crate) links: &'a Links,
+    pub(crate) pnpm_links: &'a PnpmLinks,
     pub(crate) foreign: &'a [PathBuf],
     /// Tells ignored build output from source in the working tree.
     pub(crate) git: Option<&'a Git>,
@@ -305,6 +321,7 @@ pub(crate) struct Walker<'c, S: Source> {
     configs: Mutex<FxHashMap<PathBuf, Arc<FileConfig>>>,
     trace: FxHashMap<PathBuf, Vec<PathBuf>>,
     links: &'c Links,
+    pnpm_links: &'c PnpmLinks,
     foreign: &'c [PathBuf],
     edges: Mutex<FxHashMap<EdgeKey, Arc<Dependencies>>>,
     /// The repository opens a path under any letter case, so a resolved path may not be
@@ -331,6 +348,7 @@ impl<'c, S: Source> Walker<'c, S> {
             configs: Mutex::default(),
             trace: traced,
             links: shared.links,
+            pnpm_links: shared.pnpm_links,
             foreign: shared.foreign,
             edges: Mutex::default(),
             folds_case: source::folds_case(shared.root),
@@ -339,10 +357,6 @@ impl<'c, S: Source> Walker<'c, S> {
 
     pub(crate) fn source(&self) -> &S {
         &self.source
-    }
-
-    pub(crate) fn workspace(&self) -> &Workspace {
-        &self.workspace
     }
 
     fn resolver(&self, context: &Context, mode: Mode) -> Arc<ResolverGeneric<S>> {
@@ -411,6 +425,9 @@ impl<'c, S: Source> Walker<'c, S> {
             frontier.clear();
             for (parent, context, dependencies) in found {
                 let Some(file) = graph.files.get(parent) else { continue };
+                for hit in &dependencies.propagated {
+                    graph.propagated.entry(hit.clone()).or_insert(parent);
+                }
                 for expr in &dependencies.unknown {
                     graph.unknown.push((file.clone(), expr.clone()));
                 }
@@ -701,6 +718,7 @@ impl<'c, S: Source> Walker<'c, S> {
         let bare = package_name(request);
         let package = bare.filter(|_| workspace).and_then(|name| self.workspace.package(name).map(|p| (name, p)));
         let found = &mut deps.files;
+        let start = found.len();
         // A workspace package resolved to its ignored build output, to another revision's
         // layout through the working tree's `node_modules`, or not at all (before `install`)
         // is followed to its source in this revision.
@@ -729,9 +747,9 @@ impl<'c, S: Source> Walker<'c, S> {
             && unsourced
         {
             let sources = self.workspace.sources(&self.source, name, request);
-            sourced = !sources.is_empty();
+            sourced = !sources.files.is_empty();
             if sourced {
-                found.extend(sources.iter().cloned());
+                found.extend(sources.files.iter().cloned());
                 found.push(package.manifest().to_path_buf());
             } else {
                 let message = format!(
@@ -746,7 +764,18 @@ impl<'c, S: Source> Walker<'c, S> {
         if let Some(name) = bare
             && let Some(manifest) = self.manifests.declaring(&self.source, &self.root, file, name)
         {
-            found.push(manifest::dependency_node(&manifest, name));
+            let node = manifest::dependency_node(&manifest, name);
+            if let Some(links) = self.pnpm_links.get(&node) {
+                let followed = package.and_then(|(_, package)| {
+                    self.follows_sources(name, request, found.get(start..)?).then_some(package.manifest())
+                });
+                for (target, lock) in links {
+                    if followed != Some(target.as_path()) {
+                        deps.propagated.push((node.clone(), lock.clone()));
+                    }
+                }
+            }
+            found.push(node);
             return true;
         }
         if sourced {
@@ -760,6 +789,18 @@ impl<'c, S: Source> Walker<'c, S> {
             found.push(node);
         }
         resolution.is_ok()
+    }
+
+    /// Only this request's edges count. Another subpath of the same workspace
+    /// package can resolve even when this one stops at generated output.
+    fn follows_sources(&self, name: &str, request: &str, reached: &[PathBuf]) -> bool {
+        let sources = self.workspace.sources(&self.source, name, request);
+        sources.complete
+            && sources.files.iter().any(|path| imports::is_implementation(path))
+            && sources
+                .files
+                .iter()
+                .all(|path| is_followed(&self.root, path) && imports::is_parseable(path) && reached.contains(path))
     }
 
     /// Every target of the `exports` or `imports` entry `request` matched, under any condition

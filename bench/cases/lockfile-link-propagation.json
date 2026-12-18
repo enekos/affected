@@ -1,7 +1,7 @@
 {
-  "description": "A pnpm lockfile bump in a source-followed workspace package hits only the subpaths importing it, and never propagates its devDependencies to link: dependents.",
+  "description": "A pnpm bump selects the importing subpath and local tooling. A generated intermediary can also import that subpath, so keep its consumers.",
   "base": {
-    ".gitignore": "node_modules\n",
+    ".gitignore": "node_modules\ndist/\n",
     "package.json": {
       "private": true,
       "workspaces": ["packages/*", "apps/*"]
@@ -25,10 +25,12 @@
     "packages/shared/tooling.ts": "import 'typescript'\n",
     "packages/opaque/package.json": {
       "name": "@ws/opaque",
+      "main": "./dist/index.js",
       "dependencies": {
         "@ws/shared": "workspace:*"
       }
     },
+    "packages/opaque/dist/index.js": "module.exports = require('@ws/shared/chat')\n",
     "apps/web/package.json": {
       "name": "@ws/web",
       "dependencies": {
@@ -61,11 +63,11 @@
   "expect": {
     "hit": [
       "chat",
+      "opaque",
       "tooling"
     ],
     "notHit": [
-      "shared",
-      "opaque"
+      "shared"
     ]
   }
 }

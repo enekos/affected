@@ -35,7 +35,15 @@ const SOURCES: [&str; 8] = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs"
 const SOURCE_DIR: &str = "src";
 
 /// Source files per (package name, subpath).
-type SourceCache = FxHashMap<(String, String), Arc<[PathBuf]>>;
+type SourceCache = FxHashMap<(String, String), Arc<Sources>>;
+
+#[derive(Debug, Default)]
+pub(crate) struct Sources {
+    pub(crate) files: Vec<PathBuf>,
+    /// Every declared target of this subpath mapped to a file, or we found a
+    /// conventional entry for a package with no declared entry point.
+    pub(crate) complete: bool,
+}
 
 /// One package the workspace globs match.
 #[derive(Debug)]
@@ -55,8 +63,6 @@ pub(crate) struct Package {
 #[derive(Debug, Default)]
 pub(crate) struct Workspace {
     packages: FxHashMap<String, Package>,
-    /// Package name by package directory, for lockfile importer directories.
-    by_dir: FxHashMap<PathBuf, String>,
     /// Sources found per (package, subpath); bounded by the distinct requests in the graph.
     sources: Mutex<SourceCache>,
 }
@@ -110,37 +116,24 @@ impl Workspace {
         for package in packages.values_mut() {
             package.built = package.output_roots().into_iter().filter(|dir| built.contains(dir)).collect();
         }
-        let by_dir = packages.iter().map(|(name, package)| (package.dir.clone(), name.clone())).collect();
-        Self { packages, by_dir, sources: Mutex::default() }
+        Self { packages, sources: Mutex::default() }
     }
 
     pub(crate) fn package(&self, name: &str) -> Option<&Package> {
         self.packages.get(name)
     }
 
-    /// Whether every entry point of the workspace package in lockfile-relative `dir`
-    /// resolves to source in this revision, so imports of it already reach its own
-    /// manifest's dependency nodes.
-    pub(crate) fn follows_source<S: Source>(&self, source: &S, root: &Path, dir: &str) -> bool {
-        let mut package_dir = root.to_path_buf();
-        package_dir.extend(dir.split('/').filter(|segment| !segment.is_empty()));
-        self.by_dir
-            .get(&package_dir)
-            .and_then(|name| self.packages.get(name))
-            .is_some_and(|package| package.follows_source(source))
-    }
-
     /// The source files standing for `request`, a subpath of workspace package `name`:
     /// empty when nothing maps.
-    pub(crate) fn sources<S: Source>(&self, source: &S, name: &str, request: &str) -> Arc<[PathBuf]> {
-        let Some(package) = self.packages.get(name) else { return Arc::from([]) };
+    pub(crate) fn sources<S: Source>(&self, source: &S, name: &str, request: &str) -> Arc<Sources> {
+        let Some(package) = self.packages.get(name) else { return Arc::default() };
         let subpath = format!(".{}", request.get(name.len()..).unwrap_or_default());
         let key = (name.to_owned(), subpath);
         // Poison means another reader panicked; the map still only holds complete entries.
         if let Some(cached) = self.sources.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
             return Arc::clone(cached);
         }
-        let found: Arc<[PathBuf]> = package.sources(source, &key.1).into();
+        let found = Arc::new(package.sources(source, &key.1));
         self.sources.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&found));
         found
     }
@@ -181,84 +174,10 @@ impl Package {
         self.layout.as_ref().map_or_else(|| self.dir.join(SOURCE_DIR), |(_, root_dir)| root_dir.clone())
     }
 
-    /// Whether every `exports` target or entry field (and the conventional root entry)
-    /// maps to source in this revision, so no import of the package stops at an opaque
-    /// boundary that only its dependents' `link:` edge can reach.
-    pub(crate) fn follows_source<S: Source>(&self, source: &S) -> bool {
-        if let Some(exports) = &self.exports {
-            let mut pending = vec![exports];
-            let mut any = false;
-            while let Some(value) = pending.pop() {
-                match value {
-                    Value::String(target) => {
-                        if target == "./package.json" {
-                            continue;
-                        }
-                        any = true;
-                        let sourced = match target.split_once('*') {
-                            Some((prefix, _)) => self.wildcard_has_source(source, prefix),
-                            None => self.resolve_source(source, target).is_some(),
-                        };
-                        if !sourced {
-                            return false;
-                        }
-                    }
-                    Value::Array(items) => pending.extend(items.iter().filter(|item| !item.is_null())),
-                    Value::Object(conditions) => pending.extend(conditions.values().filter(|item| !item.is_null())),
-                    Value::Null => {}
-                    _ => return false,
-                }
-            }
-            any
-        } else {
-            self.entries.iter().all(|target| self.resolve_source(source, target).is_some())
-                && !self.sources(source, ".").is_empty()
-        }
-    }
-
-    /// Whether a wildcard `exports` prefix names a directory of source, mapping build output
-    /// back to the source root just as `resolve_source` does for each file.
-    fn wildcard_has_source<S: Source>(&self, source: &S, prefix: &str) -> bool {
-        let dir = normalize(&self.dir.join(prefix));
-        if !self.contains(&dir) {
-            return false;
-        }
-        let is_dir = |path: &Path| source.metadata(path).is_ok_and(|metadata| metadata.is_dir());
-        match self.output_root(source, &dir) {
-            Some(output) => {
-                let source_root = match &self.layout {
-                    Some((out_dir, root_dir)) if *out_dir == output => root_dir.clone(),
-                    _ => self.source_root(),
-                };
-                dir.strip_prefix(&output)
-                    .is_ok_and(|rest| self.contains(&source_root.join(rest)) && is_dir(&source_root.join(rest)))
-            }
-            None => is_dir(&dir) && (dir != self.dir || probe(source, &self.dir.join("index")).is_some()),
-        }
-    }
-
-    /// One `exports` target or entry field mapped to the source file it names in this revision.
-    fn resolve_source<S: Source>(&self, source: &S, target: &str) -> Option<PathBuf> {
-        let path = normalize(&self.dir.join(target));
-        if !self.contains(&path) {
-            return None;
-        }
-        match self.output_root(source, &path) {
-            Some(output) => {
-                let source_root = match &self.layout {
-                    Some((out_dir, root_dir)) if *out_dir == output => root_dir.clone(),
-                    _ => self.source_root(),
-                };
-                path.strip_prefix(&output).ok().and_then(|rest| probe(source, &source_root.join(rest)))
-            }
-            None => probe(source, &path),
-        }
-    }
-
     /// `exports` targets, or the entry fields, that are source; a target in build output maps
     /// to the file it was built from, through the tsconfig's `outDir` → `rootDir` or else
     /// `src/`; failing both, `src/index.*` or `src/<subpath>.*`.
-    fn sources<S: Source>(&self, source: &S, subpath: &str) -> Vec<PathBuf> {
+    fn sources<S: Source>(&self, source: &S, subpath: &str) -> Sources {
         let targets = match &self.exports {
             Some(exports) => manifest::condition_targets(exports, subpath, true, &[]),
             None if subpath == "." => self.entries.clone(),
@@ -266,15 +185,32 @@ impl Package {
         };
         let mut found = Vec::new();
         for target in &targets {
-            found.extend(self.resolve_source(source, target));
+            let path = normalize(&self.dir.join(target));
+            if !self.contains(&path) {
+                continue;
+            }
+            let file = match self.output_root(source, &path) {
+                Some(output) => {
+                    let source_root = match &self.layout {
+                        Some((out_dir, root_dir)) if *out_dir == output => root_dir.clone(),
+                        _ => self.source_root(),
+                    };
+                    path.strip_prefix(&output).ok().and_then(|rest| probe(source, &source_root.join(rest)))
+                }
+                None => probe(source, &path),
+            };
+            found.extend(file);
         }
+        // Count before deduplication: several conditions can name the same source.
+        let mapped = found.len() == targets.len();
         if found.is_empty() {
             let rest = subpath.strip_prefix("./").unwrap_or("index");
             found.extend(probe(source, &self.source_root().join(rest)));
         }
         found.sort();
         found.dedup();
-        found
+        let complete = mapped && !found.is_empty() && (!targets.is_empty() || self.exports.is_none());
+        Sources { files: found, complete }
     }
 }
 
@@ -404,68 +340,6 @@ mod tests {
         assert_eq!(probe(&disk, &root.join("src/a")), Some(root.join("src/a.ts")));
         assert_eq!(probe(&disk, &root.join("src/nested")), Some(root.join("src/nested/index.tsx")));
         assert_eq!(probe(&disk, &root.join("src/missing.js")), None);
-        Ok(())
-    }
-
-    #[test]
-    fn follows_source_requires_every_entry_point_to_resolve() -> std::io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let disk = Disk::new();
-        let root = dir.path();
-        let package = |name: &str, manifest: &str, files: &[&str]| -> std::io::Result<Package> {
-            let dir = root.join(name);
-            std::fs::create_dir_all(&dir)?;
-            for file in files {
-                let path = dir.join(file);
-                std::fs::create_dir_all(path.parent().unwrap())?;
-                std::fs::write(path, "")?;
-            }
-            let manifest_path = dir.join("package.json");
-            std::fs::write(&manifest_path, manifest)?;
-            let value: Value = serde_json::from_str(manifest).unwrap();
-            Ok(Package {
-                dir,
-                manifest: manifest_path,
-                exports: value.get("exports").cloned(),
-                entries: ENTRY_FIELDS.iter().filter_map(|f| value.get(*f)?.as_str()).map(package_relative).collect(),
-                layout: None,
-                built: Vec::new(),
-            })
-        };
-        let followed = [
-            package("wildcard", r#"{"exports":{"./*":"./src/*.ts"}}"#, &["src/a.ts"])?,
-            package("root-main", r#"{"main":"index.js"}"#, &["index.js"])?,
-            package(
-                "with-manifest",
-                r#"{"exports":{".":"./src/index.ts","./package.json":"./package.json","./internal":null}}"#,
-                &["src/index.ts", "package.json"],
-            )?,
-        ];
-        for pkg in &followed {
-            assert!(pkg.follows_source(&disk), "{}", pkg.dir.display());
-        }
-        let mut built = package("built-main", r#"{"main":"dist/index.js"}"#, &["src/index.ts"])?;
-        built.layout = Some((built.dir.join("dist"), built.dir.join("src")));
-        assert!(built.follows_source(&disk));
-        let mut built_wildcard = package("built-wildcard", r#"{"exports":{"./*":"./dist/*.js"}}"#, &["src/a.ts"])?;
-        built_wildcard.built = vec![built_wildcard.dir.join("dist")];
-        assert!(built_wildcard.follows_source(&disk));
-        let opaque = [
-            package("bare", r#"{"name":"@ws/bare"}"#, &["only.mjs"])?,
-            package("src-dir-without-index", r#"{"name":"@ws/src-dir"}"#, &["src/other.ts"])?,
-            package("empty-glob", r#"{"exports":{"./*":"./*.ts"}}"#, &["only.mjs"])?,
-            package("escaping-glob", r#"{"exports":{"./*":"../*.ts"}}"#, &["../outside.ts"])?,
-            package("manifest-only", r#"{"exports":{".":"./dist/index.js","./package.json":"./package.json"}}"#, &[])?,
-            package("manifest-export-only", r#"{"exports":{"./package.json":"./package.json"}}"#, &["package.json"])?,
-            package(
-                "partial-exports",
-                r#"{"exports":{".":"./src/index.ts","./legacy":"./dist/legacy.js"}}"#,
-                &["src/index.ts"],
-            )?,
-        ];
-        for pkg in &opaque {
-            assert!(!pkg.follows_source(&disk), "{}", pkg.dir.display());
-        }
         Ok(())
     }
 }

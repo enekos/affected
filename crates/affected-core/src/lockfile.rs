@@ -16,7 +16,6 @@ use serde_json::Value;
 
 use crate::manifest::{dependency_node, hoisted_node};
 use crate::source::Source;
-use crate::workspace::Workspace;
 
 #[derive(Default)]
 pub(crate) struct Impact {
@@ -25,7 +24,13 @@ pub(crate) struct Impact {
     pub scoped: BTreeSet<PathBuf>,
     /// Pairs of (dependency node, changed lockfile).
     pub dependencies: BTreeSet<(PathBuf, PathBuf)>,
+    /// Unchanged pnpm links affected only through their target. A request that
+    /// follows the target to source can use the target's own dependency nodes.
+    pub pnpm_links: PnpmLinks,
 }
+
+/// Dependency node to (linked manifest, changed lockfile), across nested installs.
+pub(crate) type PnpmLinks = BTreeMap<PathBuf, Vec<(PathBuf, PathBuf)>>;
 
 /// A lockfile's resolution graph in the shape pnpm and Yarn Berry share.
 #[derive(Debug, Default)]
@@ -50,8 +55,7 @@ struct Dependency {
     /// The declared range and the recorded resolution, as the lockfile writes them.
     declared: String,
     targets: Vec<Target>,
-    /// Whether a runtime section declares it; an importer's devDependencies are not
-    /// installed for the workspace packages that link to it.
+    /// Declared in at least one runtime section. Yarn merges dev and runtime dependencies.
     runtime: bool,
 }
 
@@ -70,17 +74,28 @@ struct Package {
 }
 
 impl Resolution {
+    /// Only changes inherited through a stable link can be narrowed by the import
+    /// graph. A retargeted link or changed install settings must hit unconditionally.
+    fn unchanged_link(&self, other: &Self, dir: &str, name: &str) -> Option<&str> {
+        let importer = self.importers.get(dir)?;
+        let prior = other.importers.get(dir)?;
+        let dependency = importer.dependencies.get(name)?;
+        let [Target::Importer(target)] = dependency.targets.as_slice() else { return None };
+        if importer.settings != prior.settings
+            || prior.dependencies.get(name) != Some(dependency)
+            || self.importers.get(target)?.settings != other.importers.get(target)?.settings
+        {
+            return None;
+        }
+        Some(target)
+    }
+
     /// The declared dependencies, as (importer, name), whose resolution here differs from
     /// `other` directly or through anything they reach, and the names of every package
     /// changed that way, which a hoisting install may let any file load. A changed
-    /// workspace package's runtime closure also changes every dependency linking to it,
-    /// unless `followed` holds that importer: imports of a source-followed package already
-    /// reach its own dependency nodes.
-    fn changed_against<'a>(
-        &'a self,
-        other: &Self,
-        followed: &BTreeSet<String>,
-    ) -> (BTreeSet<(&'a str, &'a str)>, BTreeSet<&'a str>) {
+    /// workspace runtime dependency propagates through incoming links. Dev-only
+    /// dependencies still have direct users, but don't contribute to that closure.
+    fn changed_against<'a>(&'a self, other: &Self) -> (BTreeSet<(&'a str, &'a str)>, BTreeSet<&'a str>) {
         let mut parents: BTreeMap<Target, Vec<Target>> = BTreeMap::new();
         let mut users: BTreeMap<&Target, Vec<(&str, &str)>> = BTreeMap::new();
         let mut changed = Vec::new();
@@ -96,6 +111,7 @@ impl Resolution {
         for (dir, importer) in &self.importers {
             let prior = other.importers.get(dir);
             let rewired = prior.is_none_or(|prior| prior.settings != importer.settings);
+            let mut runtime_changed = rewired;
             for (name, dependency) in &importer.dependencies {
                 for target in &dependency.targets {
                     if dependency.runtime {
@@ -105,21 +121,16 @@ impl Resolution {
                 }
                 if rewired || prior.and_then(|prior| prior.dependencies.get(name)) != Some(dependency) {
                     direct.insert((dir.as_str(), name.as_str()));
-                    if rewired || dependency.runtime {
-                        changed.push(Target::Importer(dir.clone()));
-                    }
+                    runtime_changed |= dependency.runtime;
                 }
+            }
+            if runtime_changed {
+                changed.push(Target::Importer(dir.clone()));
             }
         }
         let mut visited = BTreeSet::new();
         while let Some(target) = changed.pop() {
             if visited.contains(&target) {
-                continue;
-            }
-            if let Target::Importer(dir) = &target
-                && followed.contains(dir)
-            {
-                visited.insert(target);
                 continue;
             }
             if let Some(found) = users.get(&target) {
@@ -184,10 +195,9 @@ fn manifest(root: &Path, dir: &str) -> PathBuf {
 fn precise(
     head: &impl Source,
     base: &impl Source,
-    head_ws: &Workspace,
-    base_ws: &Workspace,
     path: &Path,
     parse: fn(&str) -> Option<Resolution>,
+    mut pnpm_links: Option<&mut PnpmLinks>,
 ) -> Option<BTreeSet<PathBuf>> {
     let root = path.parent()?;
     let old = parse(&base.read_to_string(path).ok()?)?;
@@ -195,27 +205,26 @@ fn precise(
     if old.settings != new.settings {
         return None;
     }
-    let old_followed: BTreeSet<String> =
-        old.importers.keys().filter(|dir| base_ws.follows_source(base, root, dir)).cloned().collect();
-    let new_followed: BTreeSet<String> =
-        new.importers.keys().filter(|dir| head_ws.follows_source(head, root, dir)).cloned().collect();
-    let (mut changed, mut installed) = old.changed_against(&new, &old_followed);
-    let (added, reinstalled) = new.changed_against(&old, &new_followed);
+    let (mut changed, mut installed) = old.changed_against(&new);
+    let (added, reinstalled) = new.changed_against(&old);
     changed.extend(added);
     installed.extend(reinstalled);
-    let declared = changed.into_iter().map(|(dir, name)| dependency_node(&manifest(root, dir), name));
-    let hoisted = installed.into_iter().map(|name| hoisted_node(&manifest(root, ""), name));
-    Some(declared.chain(hoisted).collect())
+    let mut nodes = BTreeSet::new();
+    for (dir, name) in changed {
+        let node = dependency_node(&manifest(root, dir), name);
+        if let Some(links) = &mut pnpm_links
+            && let Some(target) = old.unchanged_link(&new, dir, name)
+        {
+            links.entry(node).or_default().push((manifest(root, target), path.to_path_buf()));
+        } else {
+            nodes.insert(node);
+        }
+    }
+    nodes.extend(installed.into_iter().map(|name| hoisted_node(&manifest(root, ""), name)));
+    Some(nodes)
 }
 
-pub(crate) fn compare(
-    root: &Path,
-    head: &impl Source,
-    base: Option<&impl Source>,
-    head_ws: &Workspace,
-    base_ws: Option<&Workspace>,
-    changed: &[PathBuf],
-) -> Impact {
+pub(crate) fn compare(root: &Path, head: &impl Source, base: Option<&impl Source>, changed: &[PathBuf]) -> Impact {
     let mut result = Impact::default();
     for path in changed {
         let comparison = match path.file_name().and_then(|p| p.to_str()) {
@@ -228,11 +237,9 @@ pub(crate) fn compare(
                 base.and_then(|b| npm::changed(head, b, path))
             }
             Some("pnpm-lock.yaml" | "pnpm-lock.yml") => {
-                base.zip(base_ws).and_then(|(b, ws)| precise(head, b, head_ws, ws, path, pnpm::resolution))
+                base.and_then(|b| precise(head, b, path, pnpm::resolution, Some(&mut result.pnpm_links)))
             }
-            Some("yarn.lock") => {
-                base.zip(base_ws).and_then(|(b, ws)| precise(head, b, head_ws, ws, path, yarn::resolution))
-            }
+            Some("yarn.lock") => base.and_then(|b| precise(head, b, path, yarn::resolution, None)),
             Some("bun.lock" | "bun.lockb") => None,
             _ => continue,
         };
@@ -307,21 +314,9 @@ mod tests {
             ]),
         };
         let (old, new) = (build("v1"), build("v2"));
-        let (declared, installed) = new.changed_against(&old, &BTreeSet::new());
+        let (declared, installed) = new.changed_against(&old);
         assert_eq!(declared, BTreeSet::from([("app", "lib"), ("lib", "a")]));
         assert_eq!(installed, BTreeSet::from(["a", "leaf"]));
-        assert!(old.changed_against(&build("v1"), &BTreeSet::new()).0.is_empty());
-
-        // Imports that follow `lib` to its source already reach `lib/package.json#a`.
-        let followed = BTreeSet::from(["lib".to_owned()]);
-        let (declared, _) = new.changed_against(&old, &followed);
-        assert_eq!(declared, BTreeSet::from([("lib", "a")]));
-
-        // A devDependency of `lib` changes `lib`'s own tooling, never its `link:` dependents.
-        let mut dev_only = build("v2");
-        dev_only.importers.get_mut("lib").unwrap().dependencies.get_mut("a").unwrap().runtime = false;
-        let (declared, installed) = dev_only.changed_against(&old, &BTreeSet::new());
-        assert_eq!(declared, BTreeSet::from([("lib", "a")]));
-        assert_eq!(installed, BTreeSet::from(["a", "leaf"]));
+        assert!(old.changed_against(&build("v1")).0.is_empty());
     }
 }
