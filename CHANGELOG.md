@@ -125,7 +125,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.1.0] - 2026-11-26
 
-First release.
+First release. Published to npm only: its tag's Release workflow failed before npm publishing moved to
+`scripts/publish.sh`, so it has no GitHub release or binaries.
 
 ### Added
 
@@ -150,4 +151,4 @@ First release.
 [0.4.0]: https://github.com/enekos/affected/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/enekos/affected/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/enekos/affected/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/enekos/affected/releases/tag/v0.1.0
+[0.1.0]: https://github.com/enekos/affected/tree/v0.1.0
