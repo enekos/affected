@@ -101,11 +101,12 @@ in `why`.
   or workspace information) and Bun lockfiles select every entry.
 - **pnpm workspace links** use the source reached by each import on each revision. If only
   `@ws/ui/icon` imports `lucide-react`, a bump to `lucide-react` can skip tests that import only
-  `@ws/ui/button`. If a requested export or condition cannot be traced to source, the test still
-  counts as a consumer of the linked package's runtime and optional dependencies, including
-  transitive ones. Changes to the link itself always count. A dev-only bump hits files importing
-  that dependency directly, without spreading to every package that links to the workspace.
-  Yarn Berry records workspace dev and runtime dependencies together, so both still propagate.
+  `@ws/ui/button`. A dev-only bump likewise hits only the files that import that dependency. If a
+  requested export or condition cannot be traced to source, the test still counts as a consumer of
+  every dependency of the linked package, dev ones included, transitively and across dev links:
+  libraries often install their peers only as dev dependencies, and build output loads them through
+  the link's real path. Changes to the link itself always count. Yarn Berry keeps propagating
+  through every workspace link.
 - **Submodules**: a diff that moves a submodule pointer lists only the submodule's directory, so that
   directory counts as every file below it changed: an entry reaching any of them is hit, with the
   submodule as the changed input. Both graphs read submodule files from its checkout, since the base
