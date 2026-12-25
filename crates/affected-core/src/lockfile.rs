@@ -55,8 +55,6 @@ struct Dependency {
     /// The declared range and the recorded resolution, as the lockfile writes them.
     declared: String,
     targets: Vec<Target>,
-    /// Declared in at least one runtime section. Yarn merges dev and runtime dependencies.
-    runtime: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,8 +91,9 @@ impl Resolution {
     /// The declared dependencies, as (importer, name), whose resolution here differs from
     /// `other` directly or through anything they reach, and the names of every package
     /// changed that way, which a hoisting install may let any file load. A changed
-    /// workspace runtime dependency propagates through incoming links. Dev-only
-    /// dependencies still have direct users, but don't contribute to that closure.
+    /// workspace package also changes every dependency linking to it, dev links and
+    /// dev dependencies included: a library's peers are often installed only as dev
+    /// dependencies, and its build output loads them through the link's real path.
     fn changed_against<'a>(&'a self, other: &Self) -> (BTreeSet<(&'a str, &'a str)>, BTreeSet<&'a str>) {
         let mut parents: BTreeMap<Target, Vec<Target>> = BTreeMap::new();
         let mut users: BTreeMap<&Target, Vec<(&str, &str)>> = BTreeMap::new();
@@ -111,21 +110,15 @@ impl Resolution {
         for (dir, importer) in &self.importers {
             let prior = other.importers.get(dir);
             let rewired = prior.is_none_or(|prior| prior.settings != importer.settings);
-            let mut runtime_changed = rewired;
             for (name, dependency) in &importer.dependencies {
                 for target in &dependency.targets {
-                    if dependency.runtime {
-                        parents.entry(target.clone()).or_default().push(Target::Importer(dir.clone()));
-                    }
+                    parents.entry(target.clone()).or_default().push(Target::Importer(dir.clone()));
                     users.entry(target).or_default().push((dir, name));
                 }
                 if rewired || prior.and_then(|prior| prior.dependencies.get(name)) != Some(dependency) {
                     direct.insert((dir.as_str(), name.as_str()));
-                    runtime_changed |= dependency.runtime;
+                    changed.push(Target::Importer(dir.clone()));
                 }
-            }
-            if runtime_changed {
-                changed.push(Target::Importer(dir.clone()));
             }
         }
         let mut visited = BTreeSet::new();
@@ -278,11 +271,8 @@ mod tests {
     #[test]
     fn a_change_reaches_importers_through_packages_and_links() {
         let package = |record: &str, dependencies: Vec<Target>| Package { record: Value::from(record), dependencies };
-        let dependency = |declared: &str, target: Target| Dependency {
-            declared: declared.into(),
-            targets: vec![target],
-            runtime: true,
-        };
+        let dependency =
+            |declared: &str, target: Target| Dependency { declared: declared.into(), targets: vec![target] };
         let build = |leaf: &str| Resolution {
             settings: Value::Null,
             importers: BTreeMap::from([

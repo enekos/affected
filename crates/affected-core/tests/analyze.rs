@@ -646,22 +646,75 @@ fn pnpm_v6_lockfile_selects_transitive_consumers() {
 }
 
 #[test]
-fn pnpm_dev_only_changes_stop_at_the_importer_but_optional_changes_propagate() {
+fn pnpm_dev_and_optional_changes_propagate_through_untraced_links() {
     let lock = "pnpm-lock.yaml";
     for fixture in [PNPM_V6, PNPM_V9] {
-        for (section, expected) in [("devDependencies", vec!["b"]), ("optionalDependencies", vec!["link", "b"])] {
+        for section in ["devDependencies", "optionalDependencies"] {
             let contents = fixture.replace("packages/b:\n    dependencies:", &format!("packages/b:\n    {section}:"));
             let (repo, options) = workspace(lock, &contents);
             let manifest = format!(r#"{{"name":"@ws/b","{section}":{{"is-odd":"3.0.1"}}}}"#);
             repo.write(&[("packages/b/package.json", &manifest)]);
             repo.commit("match the lockfile section");
-            // Nothing maps @ws/b to source, so only the kind of dependency can stop propagation.
+            // Nothing maps @ws/b to source, so its consumers keep every kind of dependency.
             let transitive = contents.replace("sha512-Wu1VHeILBK8K", "sha512-x");
-            assert_eq!(selected(&repo, &options, lock, &transitive), expected);
+            assert_eq!(selected(&repo, &options, lock, &transitive), ["link", "b"]);
             let direct = contents.replace("3.0.1", "3.0.2");
-            assert_eq!(selected(&repo, &options, lock, &direct), expected);
+            assert_eq!(selected(&repo, &options, lock, &direct), ["link", "b"]);
         }
     }
+}
+
+#[test]
+fn pnpm_dev_peer_changes_reach_untraced_link_consumers() {
+    let lock = "pnpm-lock.yaml";
+    let contents = PNPM_V9.replace("packages/b:\n    dependencies:", "packages/b:\n    devDependencies:");
+    let (repo, options) = workspace(lock, &contents);
+    // A library declares its peer as a dev dependency. Its built code loads that copy
+    // through the link's real path, so a consumer that can't be traced to source uses it.
+    repo.write(&[(
+        "packages/b/package.json",
+        r#"{"name":"@ws/b","main":"./dist/index.js","peerDependencies":{"is-odd":"^3"},"devDependencies":{"is-odd":"3.0.1"}}"#,
+    )]);
+    repo.commit("b peers on is-odd and ships only build output");
+    let transitive = contents.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+    assert_eq!(selected(&repo, &options, lock, &transitive), ["link", "b"]);
+
+    // Once the import reaches source that doesn't load the dependency, the link is skipped.
+    repo.write(&[(lock, &contents)]);
+    repo.write(&[
+        (
+            "packages/b/package.json",
+            r#"{"name":"@ws/b","exports":{".":"./src/index.ts"},"devDependencies":{"is-odd":"3.0.1"}}"#,
+        ),
+        ("packages/b/src/index.ts", "export const b = 1"),
+    ]);
+    repo.commit("b maps to source");
+    assert_eq!(selected(&repo, &options, lock, &transitive), ["b"]);
+}
+
+#[test]
+fn pnpm_changes_cross_dev_links_for_untraced_consumers() {
+    let lock = "pnpm-lock.yaml";
+    // a reaches b only through a dev link; d consumes a's build output at runtime.
+    let contents = PNPM_V9
+        .replace("  packages/a:\n    dependencies:\n      '@ws/b':", "  packages/a:\n    devDependencies:\n      '@ws/b':")
+        .replace(
+            "      debug:\n        specifier: 4.3.4\n        version: 4.3.4\n",
+            "    dependencies:\n      debug:\n        specifier: 4.3.4\n        version: 4.3.4\n\n  packages/d:\n    dependencies:\n      '@ws/a':\n        specifier: workspace:*\n        version: link:../a\n",
+        );
+    let (repo, options) = workspace(lock, &contents);
+    repo.write(&[
+        (
+            "packages/a/package.json",
+            r#"{"name":"@ws/a","main":"./dist/index.js","dependencies":{"debug":"4.3.4"},"peerDependencies":{"@ws/b":"*"},"devDependencies":{"@ws/b":"workspace:*"}}"#,
+        ),
+        ("packages/d/package.json", r#"{"name":"@ws/d","dependencies":{"@ws/a":"workspace:*"}}"#),
+        ("packages/d/d.mjs", "import '@ws/a'"),
+    ]);
+    repo.commit("d consumes a, which peers on b");
+    let options = options.entry("d", Entry::Files(vec!["packages/d/d.mjs".into()]));
+    let transitive = contents.replace("sha512-Wu1VHeILBK8K", "sha512-x");
+    assert_eq!(selected(&repo, &options, lock, &transitive), ["link", "b", "d"]);
 }
 
 #[test]

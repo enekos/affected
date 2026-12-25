@@ -66,7 +66,6 @@ pub(super) fn resolution(text: &str) -> Option<Resolution> {
                 let joined = dependencies.entry(dependency.clone()).or_default();
                 joined.declared.push_str(range);
                 joined.targets.push(resolve(dependency, range)?);
-                joined.runtime = true;
             }
         }
         if let Some(declared) = record.get("peerDependencies") {
@@ -74,7 +73,6 @@ pub(super) fn resolution(text: &str) -> Option<Resolution> {
                 let joined = dependencies.entry(dependency.clone()).or_default();
                 joined.declared.push_str(&format!(" peer:{}", range.as_str()?));
                 joined.targets.extend(named.get(dependency.as_str()).into_iter().flatten().cloned());
-                joined.runtime = true;
             }
         }
         match targets.get(entry.get("resolution")?.as_str()?)? {

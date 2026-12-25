@@ -112,7 +112,6 @@ pub(super) fn resolution(text: &str) -> Option<Resolution> {
                 let joined = dependencies.entry(dependency.clone()).or_default();
                 joined.declared.push_str(&format!("{section}:{specifier}:{version} "));
                 joined.targets.extend(found);
-                joined.runtime |= section != "devDependencies";
             }
         }
         resolved.insert(dir.clone(), Importer { settings: Value::Object(importer), dependencies });
