@@ -24,7 +24,7 @@ impl Counter {
     #[must_use]
     pub fn percent(self) -> Option<f64> {
         #[expect(clippy::cast_precision_loss, reason = "counts of lines are far below 2^52")]
-        (self.total > 0).then(|| self.covered as f64 * 100.0 / self.total as f64)
+        (self.total > 0).then_some(self.covered as f64 * 100.0 / self.total as f64)
     }
 }
 
